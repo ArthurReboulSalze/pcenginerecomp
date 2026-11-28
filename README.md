@@ -64,6 +64,9 @@ overlays and follow supported far transfers from known pushed return bytes.
 [Authenticated RAM/CD vectors](docs/RAM_CD_VECTORS.md) follow indirect jumps
 when pointer bytes and indices are proven, retaining live native jumps and
 explicit write/source barriers. Unknown indices remain unresolved.
+[Startup RAM-clear discovery](docs/MEMORY_FLOW.md#startup-ram-clears) can continue
+past unframed stack-overlapping block writes, discarding restored register
+facts while keeping live return/value barriers and legacy reports intact.
 [Audited checkpoint continuation](docs/CHECKPOINT_CONTINUATIONS.md)
 lets compatible native-coverage updates reuse an unchanged checkpoint after
 one supported baseline. It requires the same frozen SDK and audited Windows

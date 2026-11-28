@@ -32,7 +32,7 @@ unknown; unrelated facts survive. ROM operands and ROM vector bytes retain their
 separate permissions. Initial RAM is unknown and source fetch admission remains
 ROM-only. No I/O value or firmware service is invented.
 
-Before applying any copy facts, the analysis proves:
+By default, before applying any copy facts, the analysis proves:
 
 - MPR1 selects canonical base WRAM ($F8–$FB), and current relative stack depth
   plus the three temporary Y/A/X saves fits within 256 bytes.
@@ -44,6 +44,38 @@ Before applying any copy facts, the analysis proves:
 These conditions let safe copies preserve A/X/Y, existing saved stack cells and
 all status except the cleared T bit. They can cross live call/save frames. There
 is no assumed initial SP, absolute stack-memory tracking or interrupt closure.
+
+## Startup RAM clears
+
+Add `--startup-stack-clears` to the memory-flow options above, or pass
+`startup_stack_clears=True` to `discover_roots`, to continue past block writes
+that overlap the stack **only when there are no tracked call/IRQ frames, no
+relative saved-value depth and no retained stack cells**. This is an abstract
+fact about the analyzed path, not a claim that the physical stack is empty.
+Mapped-WRAM, copy-length, mapper and overall exploration bounds still apply.
+
+HuC6280 block instructions temporarily push Y/A/X and later restore X/A/Y.
+A RAM clear can overwrite those temporary saves. The opt-in therefore makes
+all three restored register facts unknown; it never preserves their old values
+or guesses that they become zero. Other status facts remain unchanged except
+the cleared T bit. Stack-page source reads stay unpermitted and unknown.
+Later constant loads can recover register facts normally. Unpaired returns,
+live saved-frame mutations, unsupported mappings and exhausted limits still stop.
+
+This uses the separate
+`bounded-source-qualified-startup-stack-clears-v1` policy. Its report records
+the literal opt-in and register-restoration decision, including any enabled
+mapper/software-interrupt options, and rederives the entire graph when loaded.
+Older policies retain their original stack-write frontier and canonical bytes.
+The option creates static candidates, not execution hits or routine closure;
+emitted operations still read/write the actual stack and copy data at runtime.
+Runtime C++, ABI and checkpoint encoding are unchanged. Package/source identity
+requirements continue to apply to fresh builds and checkpoints.
+
+The temporary-save order and flag behavior were checked against pinned
+[Geargrafx block entry/exit](https://github.com/drhelius/Geargrafx/blob/d3e264c937be5ddaf67722899ec67293303f96c6/src/huc6280_opcodes_inline.h)
+and [CPU dispatch](https://github.com/drhelius/Geargrafx/blob/d3e264c937be5ddaf67722899ec67293303f96c6/src/huc6280_inline.h).
+This is a primary-source comparison, not an emulator trace or hardware test.
 
 `block_transfer_limit` is an explicit per-instruction byte bound, 1–65,536. The
 sum of unique expanded block-state lengths is also limited to 65,536 bytes;

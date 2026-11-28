@@ -1,5 +1,76 @@
 # Current status — 28 November 2026
 
+## Startup RAM-clear discovery
+
+`discover-roots --startup-stack-clears` adds an opt-in, versioned memory-flow
+policy for stack-overlapping block writes when there are no tracked call/IRQ
+frames, saved-value depth or retained stack cells. It discards all restored
+A/X/Y facts, preserves other status except T, and keeps stack source reads
+unknown. It assumes neither an initial SP nor an actually empty physical stack.
+Live frames/values, unsupported mappings and existing exploration bounds still
+stop explicitly. See [contract and prerequisites](MEMORY_FLOW.md#startup-ram-clears).
+
+Legacy reports retain their exact canonical derivation. Original previous-batch
+Bomberman FLOW and SF2 MAPPER reports re-admit unchanged with their original
+12/24 roots and stack frontiers. New matched-permission static checks reach
+329 Bomberman identities/nine complete MPR contexts and 151 SF2 identities/five
+contexts, using the new opt-in. These are source-qualified candidates without
+invented execution hits; unknown mappings and uncertain returns remain frontiers.
+
+The temporary stack-save/restore order and status behavior were checked against
+pinned Geargrafx primary source. Authored checks cover 3,840 actual interpreter
+instructions across five transfer modes, every SP and three status combinations,
+including partial register restoration and unchanged NZ flags. The existing
+native/interpreter block suite also passes. These are authored/internal and
+source-review results, not an external emulator trace or hardware claim.
+
+The frozen implementation has 144 production files, source SHA256
+`de3d41222682f0f4b150af1b8cf9d54e1c251abfdea72cc0202d2b8fd66a7170`.
+Runtime C++, the emitter, ABI 29 and checkpoint encoding remain unchanged.
+New source/package identities still require fresh audited builds and own states;
+no checkpoint is rebound to a different package. Ys III remains untouched.
+
+Both new static-only consumers pass independent cold boot to the first completed
+frame, including the startup clear itself, without capture feedback:
+
+| Static-only cold window | Native | Interpreted | Guard misses |
+| --- | ---: | ---: | ---: |
+| Bomberman '94 | 15,543 | 0 | 0 |
+| Street Fighter II' Champion Edition | 5,702 | 0 | 0 |
+
+Separate cold interpreter runs match original full source-key counts, complete
+WRAM/RGB and typed whole HOST/CORE under only the four-tier-counter policy.
+Bomberman's same-package frame-1-to-3 checkpoint suffix also passes 52,704
+native / zero interpreted instructions and zero guards, independent reference
+parity and a byte-identical repeat checkpoint.
+
+SF2's static-only suffix retains a failed strict result: 3,564 native plus
+37,489 interpreted instructions, with 37,489 fallback guards. Captured source
+counts, WRAM/RGB and exposed CPU fields other than guard counters agree with
+reference; the strict CORE comparison remains unequal. Its cold-window success
+is scoped separately; the full attempt is not
+relabeled as passed. Subsequent paths require ordinary discovery feedback.
+These are bounded initialization checks, not gameplay, campaign or hardware
+qualification. All runs use headless hosts; no owner-facing GPU test is needed.
+
+SF2's subsequent supported-feedback consumer retains the 151 static roots and
+emits 951 identities. A fresh own cold native/reference pair and fresh own
+checkpoint forks pass the same strict comparisons: 5,702 cold native instructions
+and 41,053 fresh suffix native instructions, zero interpreted and zero guards.
+The repeat checkpoint is byte-identical. Only the actual closed cold-reference
+and suffix-reference captures supply feedback; no checkpoint crosses packages.
+The two passed retail proofs each retain 36 byte-verified typed diagnostic
+members, full source counts and raw WRAM/RGB evidence. Their temporary external
+diagnostic directories retire after archival; all owned game hosts are closed.
+
+The final `python scripts/check.py` gate passes **2,954 Python tests** and the
+native suites in 1,607.48 seconds. All source/test/example bytes, 94 test/host
+executables and four DLLs retain identical before/after hashes. All 18 new
+startup CLI/analyzer/reference tests ran successfully in that gate. Independent
+audits recheck the legacy/new static graphs, both retail proofs, failed SF2
+scope, typed archives and the byte-verified cleanup archive. All 1,392 local
+documentation links resolve. Cleanup remains deferred to the verified CMD.
+
 ## Coverage composition, source-aware static maps and input-driven discovery
 
 Coverage atlases now compose up to 32 original evidence layers for the exact

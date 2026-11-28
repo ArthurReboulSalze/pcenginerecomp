@@ -1338,6 +1338,15 @@ absolute-SP/device/interrupt closure or runtime value specialization is added.
 All witnesses survive canonical graph/consumer rederivation. Runtime C++, emitter,
 ABI 29 and checkpoint serialization stay unchanged; exact new builds need new states.
 
+The separately versioned startup-stack-clear opt-in permits stack-overlapping
+block destinations only with no tracked call/IRQ frames, zero relative depth
+and no saved cells. It discards all restored A/X/Y facts rather than assuming
+temporary register saves survived. Other status facts remain intact except T.
+Stack source bytes remain unknown/unpermitted; live frames retain the original
+barrier. This makes unframed startup clears traversable without assuming an
+initial SP, caller or zeroed memory. Legacy policy graphs keep their exact
+original derivation and do not silently acquire this behavior.
+
 ## Proven cartridge selector transitions
 
 The optional [mapper policy](MAPPER_FLOW.md) requires the explicit SF2 profile

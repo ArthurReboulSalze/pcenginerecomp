@@ -86,12 +86,18 @@ limits; increasing coverage does not require discarding earlier provenance.
 through JSON and PNG, including an advisory deepeel bridge. Open the generated
 **offline dark viewer** to filter evidence, inspect full instruction contexts and
 find unexplained regions. Original input counts and inferred labels stay distinct.
+Combine foreign maps, admitted static roots and captures as separate evidence
+layers, inspect the whole source, or zoom into individual ranges. HuCard static
+maps account for the selected mapper, copier headers and encoded ROM bytes.
 
 [Resumable input exploration](docs/INPUT_EXPLORATION.md) tries explicit input
 choices from same-build checkpoints in fresh headless processes. Durable claims,
 revalidated receipts and a saved frontier let discovery continue after an
 interruption. The [authored example](examples/coverage-explorer/README.md)
 combines exploration, native/reference checks and atlas export without a ROM.
+The [input-driven RAM example](examples/input-branches/README.md) follows two
+levels of real button choices, discovers guest-written code variants, builds
+them natively and compares every fork against its own interpreter reference.
 
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The

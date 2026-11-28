@@ -144,8 +144,8 @@ class CoverageViewerTests(unittest.TestCase):
         self.assertIn('<b id="unknown-count">50</b> bytes without known classification',text)
         embedded=next(script[2] for script in document.scripts if script[1].get('id')=='atlas-data')
         self.assertEqual(json.loads(base64.b64decode(embedded))['ranges'],value['ranges'])
-        self.assertNotIn('$("classified").textContent=',coverage_viewer._SCRIPT)
-        self.assertNotIn('$("unknown-count").textContent=',coverage_viewer._SCRIPT)
+        self.assertIn('r.nature.length===1&&r.nature[0]==="unknown"?0:r.length',coverage_viewer._SCRIPT)
+        self.assertIn('$("unknown-count").textContent=fmt(size-classified)',coverage_viewer._SCRIPT)
 
     def test_controls_have_unique_ids_labels_and_keyboard_navigation_contract(self):
         _,_,_,document=self.write()
@@ -160,6 +160,57 @@ class CoverageViewerTests(unittest.TestCase):
             self.assertIn(control,ids)
         self.assertIn('role="status"',coverage_viewer._BODY)
         self.assertIn('Advisory, not native coverage',coverage_viewer._BODY)
+
+    def test_composition_preserves_original_layers_counts_and_partial_projection(self):
+        from pcerecomp.coverage_composition import compose_atlases
+        original=authored_atlas();other=copy.deepcopy(original)
+        other['producer']['name']='Independent authored data reporter'
+        other['ranges']=[dict(start=0,length=32,nature=['data-static'],evidence=['reported'],
+            counts=dict(reported_reads=7))]
+        other['identities'][0]['source_offsets']=None
+        before=[canonical_bytes(value) for value in (original,other)]
+        combined=compose_atlases([original,other])
+        self.assertIsNone(combined['identities'][0]['source_offsets'])
+        self.assertEqual(combined['ranges'][0]['nature'],['code-observed','data-static'])
+        self.assertEqual(combined['ranges'][0]['counts'],{})
+        _,_,_,document=self.write(combined)
+        encoded=next(script[2] for script in document.scripts if script[1].get('id')=='atlas-data')
+        restored=json.loads(base64.b64decode(encoded))
+        self.assertEqual(sorted(canonical_bytes(layer['document']) for layer in restored['extensions']['composition']['layers']),
+            sorted(before))
+        self.assertEqual(canonical_bytes(restored),canonical_bytes(combined))
+        controls={attributes.get('id') for _,attributes in document.elements}
+        self.assertIn('layer',controls)
+        self.assertIn('Whole source',coverage_viewer._BODY)
+        self.assertEqual(before,[canonical_bytes(value) for value in (original,other)])
+
+    def test_hit_free_static_witnesses_survive_viewer_and_composed_layer_download(self):
+        from pcerecomp.coverage_atlas import export_atlas
+        from pcerecomp.coverage_static import export_static_atlas
+        from pcerecomp.coverage_composition import compose_atlases
+        from tests import test_declarations
+        fixture=test_declarations.DeclarationTests();fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        alternate=[0]*7+[248]
+        declaration=fixture.write(fixture.document([test_declarations.root(),
+            test_declarations.root(mpr=alternate)]))
+        static=export_static_atlas(fixture.image,declarations_path=declaration)
+        self.assertEqual(static['identities'],[])
+        witnesses=static['extensions']['static']['identities']
+        self.assertEqual(len(witnesses),2)
+        self.assertNotEqual(witnesses[0]['mpr'],witnesses[1]['mpr'])
+        for witness in witnesses:
+            self.assertNotIn('native_hits',witness);self.assertNotIn('interpreted_hits',witness)
+        combined=compose_atlases([static,export_atlas(fixture.image)])
+        _,_,_,document=self.write(combined)
+        encoded=next(script[2] for script in document.scripts if script[1].get('id')=='atlas-data')
+        restored=json.loads(base64.b64decode(encoded))
+        self.assertEqual(restored['identities'],[])
+        restored_static=next(layer['document'] for layer in restored['extensions']['composition']['layers']
+            if 'static' in layer['document']['extensions'])
+        self.assertEqual(restored_static['extensions']['static']['identities'],witnesses)
+        self.assertIn('Static source witnesses',coverage_viewer._BODY)
+        self.assertIn('no execution hits',coverage_viewer._BODY)
 
 
 if __name__=='__main__':unittest.main()

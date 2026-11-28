@@ -33,7 +33,7 @@ from pcerecomp import project
 from pcerecomp.abi import ABI
 from pcerecomp.capture import load_capture
 from scripts.dev_client import DevClient
-from scripts.dev_route import run_plan, validate_plan
+from scripts.dev_route import run_plan, validate_plan, _quiescence_projection
 
 FORMAT = 'pce-input-exploration-1'
 MAX_JSON_BYTES = 64 * 1024 * 1024
@@ -345,6 +345,33 @@ def _node_identity(node):
     return {name: copy.deepcopy(node[name]) for name in ('id', 'parent', 'checkpoint', 'depth', 'choice')}
 
 
+def _diagnostics(case):
+    """Retain failed bytes without parsing them as a successful execution."""
+    pins = []
+    if case.exists():
+        for path in sorted(case.rglob('*')):
+            _ordinary(path)
+            if path.is_file() and path != case / 'receipt.json':
+                _require(len(pins) < MAX_PARTIAL_FILES, 'Failed diagnostic artifact count exceeds bound')
+                pins.append(_pin(path))
+    return pins
+
+
+def _check_failed(receipt, case):
+    """Failure/cap stays failed/capped even when all retained pins revalidate."""
+    pins = receipt.get('diagnostic_artifacts', [])
+    _require(type(pins) is list and len(pins) <= MAX_PARTIAL_FILES, 'Invalid failed diagnostic pins')
+    for pin in pins:
+        _require(_ordinary(pin['path']).is_relative_to(case), 'Failed diagnostic escaped its original case')
+        _check(pin)
+    retained = receipt.get('retained_result')
+    if retained is not None:
+        _require(type(retained) is dict, 'Invalid retained failed result')
+        for pin in [*retained['artifacts'].values(), *retained['evidence'].values()]:
+            _require(_ordinary(pin['path']).is_relative_to(case), 'Retained capped artifact escaped its case')
+            _check(pin)
+
+
 def _accept(state, node, qualified, config):
     keys = _key_set(qualified['source_keys']); previous = _key_set(state['coverage']); union = previous | keys
     if len(union) > config['limits']['max_identities']:
@@ -449,6 +476,7 @@ def _resume(directory, recover_interrupted):
             else:
                 _require(receipt['status'] in ('failed', 'capped') and receipt.get('execution_qualified') is False,
                          'Invalid failed attempt receipt')
+                _check_failed(receipt, case)
                 node['status'] = receipt['status']
         else:
             _require(sequence == len(claim_names)-1, 'Unretired claim precedes another attempt')
@@ -568,7 +596,8 @@ def explore(directory, runner, *, max_cases=None, recover_interrupted=False):
                 node['status'] = 'capped' if isinstance(error, ExploreLimit) else 'failed'
                 attempt['receipt'] = _write(case / 'receipt.json', dict(schema=1, status=node['status'],
                     node=node['id'], error=dict(type=type(error).__name__, message=str(error)),
-                    retained_result=qualified, execution_qualified=False, imported_work_is_fresh=False))
+                    retained_result=qualified, diagnostic_artifacts=_diagnostics(case),
+                    execution_qualified=False, imported_work_is_fresh=False))
             state['status'] = _status(state)
             _save(directory, state); count += 1
         state['status'] = _status(state)
@@ -583,11 +612,37 @@ class TCPRunner:
     take the owner's display. Independent reference forks can use reference=True.
     Package admission remains official and is repeated immediately before spawn.
     """
-    def __init__(self, descriptor, build, *, reference=False, capture_limit=65536):
+    def __init__(self, descriptor, build, *, reference=False, capture_limit=65536, memory_ranges=()):
         self.descriptor, self.build = Path(descriptor), Path(build)
         _require(type(reference) is bool, 'reference must be boolean')
         self.reference = reference
         self.capture_limit = _integer(capture_limit, 1, 65536, 'capture_limit')
+        _require(type(memory_ranges) in (tuple,list) and len(memory_ranges) <= 64, 'Expected at most 64 read-only ranges')
+        self.memory_ranges = []
+        total = 0
+        for pair in memory_ranges:
+            _require(type(pair) in (tuple,list) and len(pair) == 2, 'Memory range requires address,length')
+            address, length = pair
+            _integer(address,0,0x1FFFFF,'memory range address'); _integer(length,1,8192,'memory range length')
+            _require(address+length <= 0x200000, 'Memory range exceeds physical bus')
+            _require(not any(address < old+size and old < address+length for old,size in self.memory_ranges),
+                     'Read-only ranges must not overlap or duplicate')
+            total += length; _require(total <= 8192, 'Read-only range bytes exceed 8192')
+            self.memory_ranges.append((address,length))
+
+    def _memory(self, client, status, case):
+        if not self.memory_ranges:
+            return {}
+        _require(status.get('paused') is True and status.get('local_paused') is False,
+                 'Memory snapshot requires settled network pause')
+        rows = [dict(address=address, data=client.read_memory_block(address,length).hex())
+                for address,length in self.memory_ranges]
+        after = client.call('status')
+        _require(_quiescence_projection(status) == _quiescence_projection(after),
+                 'Guest changed during read-only memory snapshot')
+        _write(case/'memory.json',dict(schema=1, read_only=True, ranges=rows,
+                                     status_before=status,status_after=after))
+        return dict(memory=case/'memory.json')
 
     def __call__(self, parent_checkpoint, plan, case):
         case = _ordinary(case); checkpoints = case / 'checkpoints'; checkpoints.mkdir()
@@ -622,13 +677,15 @@ class TCPRunner:
                     route = run_plan(route_client, plan)
                     _write(case / 'route.json', route)
                     _require(route['ok'], 'Input-only route failed')
-                    status = client.call('status'); client.call('quit')
+                    status = client.call('status')
+                    extra_evidence = self._memory(client,status,case)
+                    client.call('quit')
                 _require(process.wait(timeout=10) == 0, 'Owned exploration host faulted')
                 return dict(checkpoint=checkpoints / 'child.pcec', capture=capture, final_report=stdout_path,
                     before=before, status=status, route_report=route, natural_quit=True,
                     evidence=dict(launch=case / 'launch.json', route=case / 'route.json',
                         wire=case / 'wire.jsonl', stdout=stdout_path, stderr=stderr_path,
-                        imported_checkpoint=checkpoints / 'parent.pcec'))
+                        imported_checkpoint=checkpoints / 'parent.pcec', **extra_evidence))
             finally:
                 if process.poll() is None:
                     process.terminate()

@@ -30,6 +30,23 @@ file offsets describe that CHD file, not cooked sectors or guest RAM addresses.
 
 ### Guest addresses are not file offsets
 
+Admitted HuCard declarations and static discovery now provide their own mapping:
+
+```sh
+python -m pcerecomp coverage-export .local/game.pce --declarations .local/roots.json --out .local/static.json
+python -m pcerecomp coverage-export .local/game.pce --discovery .local/discovery --out .local/discovered.json
+```
+
+These use the official source loader, including explicit board selection,
+SF2 mapper latch, copier header and bit reversal. Raw offsets and raw bytes stay
+distinct from decoded instruction bytes. Static witnesses live in
+`extensions.static.identities`; they have **no manufactured execution hits**.
+Their original numeric documents are retained, and loading with `--image`
+reverifies the original declarations or discovery derivation. The first adapter
+supports individual HuCard and sandbox boot sources. Multi-source overlays and
+CD-sector coordinates explicitly require separate adapters; a CHD file offset
+is never treated as a cooked-sector offset.
+
 Every instruction retains logical PC, all eight MPRs, encoded bytes and physical
 fetch addresses. These remain distinct even when a PC or physical bank repeats.
 By default, `source_offsets=null` and no instruction-to-file ranges are inferred:
@@ -50,6 +67,37 @@ not prove that the assumed mapper, loader or disc relationship is correct;
 [live overlays](LIVE_OVERLAYS.md) for their own source-qualified contracts.
 
 ## Interchange and provenance
+
+### Combine maps without losing their original meaning
+
+```sh
+python -m pcerecomp coverage-compose .local/foreign.json .local/static.json .local/observed.json --image .local/game.pce --out .local/combined.json
+python -m pcerecomp coverage-view .local/combined.json --image .local/game.pce --out .local/coverage.html
+```
+
+Composition accepts up to 32 original atlas layers for the exact same source.
+Canonical duplicate layers count once. Nested compositions are refused: supply
+their original layers explicitly. The loader retains each complete original
+document and hash, rederives all intervals and contributor references, and
+rejects conflicting source mappings or same-input counts. Historical identity
+contributions from the same original input count once; independent captures
+remain independent windows, not deduplicated execution. Original history-stage
+selection policies are preserved in their layers.
+The complete result retains the atlas's 64 MiB bound. Distinct original bodies
+are budgeted before merging, and identity-union growth stops at the supported
+limit. This is not permission to assemble 32 independent 64 MiB graphs.
+
+Combined byte ranges union their labels but have empty aggregate counts.
+The viewer exposes each original range's counts through contributor links and
+an original-layer selector. If any layer leaves an identity unmapped, the
+combined identity remains unmapped; an agreeing projection is still available
+in its original layer. This report cannot authorize native emission.
+
+The dark viewer also offers a whole-source overview, precise offset zoom,
+separate hit-free static witnesses and paginated instruction search. Search
+builds a bounded lightweight index in asynchronous slices, cancelling obsolete
+queries instead of repeatedly serializing every context on each keystroke.
+The exact canonical JSON download remains unchanged, including U64 counters.
 
 JSON format is `pce-coverage-atlas-1`, schema 1. Canonical encoding is compact,
 sorted-key ASCII JSON plus LF. Admission checks strict fields, bounds, range
@@ -185,6 +233,19 @@ All bounds apply together. A valid atlas does not promise unlimited memory,
 whole-game coverage or that every optional legacy bridge representation fits.
 For actual input-driven discovery, use [bounded input exploration](INPUT_EXPLORATION.md)
 and retain its fresh capture receipts separately.
+
+## Independent PNG reader check
+
+The unchanged pinned m0boy `recompiler/src/codegen/deepeel_png.cpp` and header
+were compiled with LLVM-MinGW and the existing miniz zlib-compatibility API.
+Seven authored reader cases check conservative `dpCv` and `deepeel_map`
+payloads, correctly reject a coverage-text request when no `deepeel_cov` was
+invented, restore unchanged imported authored legacy `dpCv`/`deepeel_cov`
+payloads byte-for-byte, and reject a bad CRC.
+
+This qualifies that bounded container-parser interchange, not a game, m0boy's
+compiler, native execution or hardware behavior. Actual TCP discovery remains
+separate evidence.
 
 ## References and adoption decisions
 

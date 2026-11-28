@@ -150,9 +150,21 @@ state = explore(".local/exploration", TCPRunner(descriptor, build), max_cases=1)
 limit only the current invocation while preserving pending nodes. A runner is
 `runner(parent_checkpoint, plan, new_case_dir)` and must return the complete
 result contract validated by the controller. `TCPRunner(descriptor, build, *,
-reference=False, capture_limit=65536)` optionally selects the existing bounded
+reference=False, capture_limit=65536, memory_ranges=())` optionally selects the existing bounded
 interpreter-reference frame operation; the current CLI runs its default mode.
 It does not invent a new reference RPC or make checkpoints portable.
+
+`memory_ranges` optionally records read-only physical bus ranges after the
+route checkpoint, bracketed by equal settled paused-state observations. It
+accepts at most 64 nonoverlapping ranges and 8,192 bytes in total; normal bus
+read restrictions still apply. The resulting `memory.json` is hash-bound with
+the raw case artifacts. It supports literal fixture expectations without
+adding a write or state-forcing interface.
+
+Failed and capped attempts remain failures. Resume rechecks their retained raw
+artifacts too, including an overflow result that never entered the accepted
+frontier. Ordinary execution exceptions retain bounded diagnostic artifacts;
+partial captures are neither parsed nor promoted as successful coverage.
 
 Accepted original captures can later feed [history composition](OBSERVATION_HISTORY.md)
 or [discovery feedback](LOADER_WORKFLOWS.md), retaining each origin and fresh
@@ -174,3 +186,11 @@ full-MPR stable/shared emission already provides context-first grouping.
 See the [authored coverage/explorer example](../examples/coverage-explorer/README.md)
 for the reproduction interface. Model fixtures and actual TCP work remain
 separate. This document makes no new live-run, hardware or whole-game claim.
+
+The [input-driven RAM example](../examples/input-branches/README.md) goes further:
+neutral/I choices produce different guest histories and write two instruction
+variants at the same RAM PC/MPR. Actual reference captures prepare a new native
+consumer; each build creates its own cold seed. Six native branches through
+depth two then require literal memory expectations, exact full source counts
+and independent same-parent typed checkpoint comparisons. It demonstrates the
+capture-to-native feedback loop without cross-build checkpoint rebinding.

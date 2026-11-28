@@ -16,6 +16,15 @@ foreign classifications nor colors authorize emission. A self-contained dark
 HTML viewer consumes this contract without networking, image decoding or GPU
 rendering. Residual/padding/pointer analysis retains explicit hypotheses.
 
+Atlas composition preserves complete original layers, source bindings and
+contributor references. It unions classifications while retaining per-layer
+range counts and original history selection policies. Duplicate original-input
+identity contributions count once; conflicting mappings/counts refuse, and
+partial projections remain unmapped. A separate hit-free static adapter uses
+the official HuCard/boot declaration and discovery loaders to derive raw file
+witnesses, including explicit SF2 selectors, headers and bit-reversed encoding.
+Static witnesses remain distinct from observed retirement identities.
+
 The [input explorer](INPUT_EXPLORATION.md) operates above the existing launcher,
 TCP client and schema-2 routes. Each child restores its parent's own-package
 checkpoint in a fresh headless process and performs ordinary input/frame steps.
@@ -24,6 +33,9 @@ state from source-bound config and retained receipts. Exact checkpoint hashes
 deduplicate states. Partial attempts remain failed, and explicit recovery
 requires retirement of their former host. Inferred branch/IRQ states and
 unproven liveness equivalence are outside this controller's execution contract.
+Resume also verifies raw evidence retained by failed/capped attempts. Optional
+bounded read-only memory snapshots require unchanged settled pause observations
+and join the same hashed artifact closure; they add no guest mutation interface.
 
 Track-mode CD audio decoding recognizes exactly TOC track count + 1 as the
 leadout coordinate. [D9 end handling](CD_AUDIO_LEADOUT.md) uses the existing

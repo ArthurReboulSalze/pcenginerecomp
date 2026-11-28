@@ -159,15 +159,28 @@ def validate_atlas(value,source_path=None):
         keys.append((tuple(item['mpr']),pc,tuple(data)))
     if keys!=sorted(set(keys)):raise ValueError('Atlas identities require full-context canonical unique order')
     if type(value['extensions']) is not dict:raise ValueError('Atlas extensions must be an object')
+    if 'composition' in value['extensions']:
+        from .coverage_composition import _validate_extension
+        _validate_extension(value)
+    if 'static' in value['extensions']:
+        from .coverage_static import _validate_extension
+        _validate_extension(value)
     if source_path is not None:
         actual,store=_source(source_path)
         if actual!=source:raise ValueError('Atlas source SHA256/size mismatch')
         with Path(source_path).open('rb') as stream:
-            for item in identities:
-                if item['source_offsets'] is not None:
-                    for offset,byte in zip(item['source_offsets'],item['data']):
-                        stream.seek(offset)
-                        if stream.read(1)!=bytes([byte]):raise ValueError('Atlas source witness byte mismatch')
+            documents=[value]
+            if 'composition' in value['extensions']:
+                documents.extend(layer['document'] for layer in value['extensions']['composition']['layers'])
+            for document in documents:
+                for item in document['identities']:
+                    if item['source_offsets'] is not None:
+                        for offset,byte in zip(item['source_offsets'],item['data']):
+                            stream.seek(offset)
+                            if stream.read(1)!=bytes([byte]):raise ValueError('Atlas source witness byte mismatch')
+                if 'static' in document['extensions']:
+                    from .coverage_static import _validate_source
+                    _validate_source(document,source_path)
         store.revalidate()
     return value
 

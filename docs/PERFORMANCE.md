@@ -400,3 +400,31 @@ PNG hashes, the unchanged assistance journal and the complete previous
 full-native guest report, including tier/guard counts. No TCP wall-time speedup
 is claimed. Geargrafx independently qualifies the authored CPU path within
 the limits in [REFERENCE.md](REFERENCE.md).
+
+## Coverage viewer query work
+
+The dark atlas viewer uses a bounded lightweight search cache, paginates match
+indices and scans at most 1,024 contexts per asynchronous slice. A new query
+cancels stale work; the default debounce is 120 ms. Empty queries do not build
+search text. The cache retains at most 16,777,216 UTF-16 code units, approximately
+32 MiB of character storage before engine overhead; it is not an overall
+JavaScript heap limit.
+
+A Node 24.15.0 comparison used an authored 85,000-context model, the prior
+per-query `JSON.stringify` predicate and the exact new search-text function.
+Five alternating trials per query produced identical ordered match indices:
+
+| Query | Previous median | Warm-cache median |
+| --- | ---: | ---: |
+| Absent text | 53.13 ms | 1.59 ms |
+| Evidence text | 56.17 ms | 3.17 ms |
+| Original input digest | 58.14 ms | 2.71 ms |
+| Digest with evidence filter | 46.73 ms | 4.93 ms |
+| Evidence filter only, empty query | 2.24 ms | 2.94 ms |
+
+The initial cache-building query took 98.03 ms and retained 13,957,000 code
+units. These are local CPU-loop wall times, excluding DOM work, browser loading,
+debounce and asynchronous scheduling. They are neither gameplay speedups nor
+cross-machine browser latency guarantees. The filter-only case did not improve.
+Separate headless software-browser checks exercise cancellation, pagination and
+exact downloads on an 85,000-context atlas without enabling GPU rendering.

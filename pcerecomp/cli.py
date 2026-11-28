@@ -457,6 +457,8 @@ def main(argv=None):
     atlas_input = atlas.add_mutually_exclusive_group()
     atlas_input.add_argument('--capture', type=Path)
     atlas_input.add_argument('--history', type=Path)
+    atlas_input.add_argument('--declarations', type=Path, help='Admitted roots; retain hit-free static witnesses and authoritative raw mapping')
+    atlas_input.add_argument('--discovery', type=Path, help='Reverified static discovery graph; never execution coverage')
     atlas.add_argument('--physical-base', type=lambda s: int(s, 0), help='Explicit advisory linear physical-to-file subtraction base; no mapper inference')
     atlas.add_argument('--format', choices=('json', 'png'), default='json')
     atlas.add_argument('--deepeel-compat', action='store_true', help='Explicit lossy legacy map channels alongside the exact atlas; PNG only')
@@ -465,6 +467,10 @@ def main(argv=None):
     atlas_import.add_argument('input', type=Path)
     atlas_import.add_argument('--image', type=Path, required=True)
     atlas_import.add_argument('--out', type=Path, required=True)
+    atlas_compose = commands.add_parser('coverage-compose', help='Combine advisory atlas layers without double-counting original evidence')
+    atlas_compose.add_argument('atlases', type=Path, nargs='+')
+    atlas_compose.add_argument('--image', type=Path, required=True)
+    atlas_compose.add_argument('--out', type=Path, required=True)
     atlas_view = commands.add_parser('coverage-view', help='Write a private self-contained interactive HTML coverage viewer')
     atlas_view.add_argument('atlas', type=Path)
     atlas_view.add_argument('--image', type=Path, help='Optionally recheck exact source bytes and linked witnesses')
@@ -501,7 +507,7 @@ def emission_arguments(capture):
 
 def run_command(args):
     try:
-        if args.command in ('coverage-export', 'coverage-import', 'coverage-view', 'coverage-analyze'):
+        if args.command in ('coverage-export', 'coverage-import', 'coverage-compose', 'coverage-view', 'coverage-analyze'):
             from .coverage_atlas import export_atlas, load_atlas, write_atlas
             if args.command == 'coverage-export':
                 if args.deepeel_compat and args.format != 'png':
@@ -510,12 +516,26 @@ def run_command(args):
                     history_root = args.history if args.history.is_dir() else args.history.parent
                     if args.out.resolve().is_relative_to(history_root.resolve()):
                         raise ValueError('Coverage output cannot modify a closed input history')
-                value = export_atlas(args.image, capture_path=args.capture, history_path=args.history, physical_base=args.physical_base)
+                if args.declarations is not None or args.discovery is not None:
+                    if args.physical_base is not None:
+                        raise ValueError('Static mapping uses admitted source metadata, not --physical-base')
+                    if args.discovery is not None:
+                        graph_root = args.discovery if args.discovery.is_dir() else args.discovery.parent
+                        if args.out.resolve().is_relative_to(graph_root.resolve()):
+                            raise ValueError('Coverage output cannot modify a closed discovery graph')
+                    from .coverage_static import export_static_atlas
+                    value = export_static_atlas(args.image, declarations_path=args.declarations, discovery_path=args.discovery)
+                else:
+                    value = export_atlas(args.image, capture_path=args.capture, history_path=args.history, physical_base=args.physical_base)
                 if args.format == 'png':
                     from .coverage_png import export_png
                     export_png(value, args.out, deepeel_compat=args.deepeel_compat)
                 else:
                     write_atlas(value, args.out)
+            elif args.command == 'coverage-compose':
+                from .coverage_composition import compose_atlases
+                value = compose_atlases([load_atlas(path, args.image) for path in args.atlases], source_path=args.image)
+                write_atlas(value, args.out)
             elif args.command == 'coverage-import':
                 with args.input.open('rb') as stream:
                     signature = stream.read(8)

@@ -1,5 +1,93 @@
 # Current status — 28 November 2026
 
+## Coverage composition, source-aware static maps and input-driven discovery
+
+Coverage atlases now compose up to 32 original evidence layers for the exact
+same raw source. Full original documents, hashes, range contributor links and
+history-stage policies remain available. Duplicate original-input identity
+contributions count once; conflicting counts/mappings refuse. Combined range
+counts are empty rather than summed, and partially mapped identities remain
+unmapped in the aggregate view.
+
+Hit-free static witnesses use the actual HuCard or sandbox boot declaration
+loader and reverify discovery derivations when source bytes are supplied.
+Explicit SF2 selectors, copier headers and bit-reversed encodings retain raw
+offsets/raw bytes separately from decoded operations. Multi-source/CD-sector
+static adapters remain unsupported; no CHD-to-RAM linear mapping is inferred.
+
+The dark viewer adds original-layer inspection, a whole-source overview,
+precise zoom and separate static witnesses. Asynchronous paginated search uses
+a bounded lightweight cache instead of serializing every identity on every
+keystroke. A real headless software-browser check passes at 1440/390 CSS pixels
+on both a composed authored atlas and an 85,000-context model: search
+cancellation, 25-row pagination, overview bounds, keyboard navigation and exact
+U64 JSON download pass with no external requests or script exceptions.
+GPU compositing/rasterization were disabled; no owner-facing window opened.
+The first large-browser harness timed out transferring the complete JSON over
+CDP; the retained corrected check compares exact downloaded bytes and SHA256
+inside the browser. This was a harness transport limit, not a viewer pass.
+
+Explorer resume now rechecks raw artifacts retained by failed/capped attempts,
+including an overflow result that never entered accepted coverage. Ordinary
+exceptions retain bounded diagnostic files without parsing/promoting partial
+captures. Optional bounded read-only memory snapshots require unchanged
+settled paused state and join the existing hash-bound artifact closure.
+
+The [new authored example](../examples/input-branches/README.md) uses actual
+joypad sampling and guest-written RAM-code variants, feeds real captures into
+a separate consumer, and checks each native fork against an independent
+same-parent interpreter run. Its receipt, not the example's presence, determines
+qualification. Prior published evidence below retains its original source pin.
+
+On 144 production files, source SHA256
+`f4da9deb88950384df409057a036ef73c6dad5a1dd21c3b3aa4fdfbc26a3e283`,
+the fresh authored example passes two audited recovery builds, six source
+reference forks and six destination native forks through depth two. Each fresh
+native window retires 29,801 or 29,802 instructions, zero interpreted and zero
+guard misses: 178,809 native instructions across six separate one-frame windows.
+All literal input histories, counters and RAM-code variants pass. Six separately
+launched same-parent reference forks match original full source-key counts and
+canonical whole HOST/CORE state under the four-tier-counter policy. The frontier
+contains 37 executed identities; completed resume adds zero claims. Each build's
+own cold prefix is 178,787 interpreted / zero native instructions and remains
+imported work. No checkpoint crosses between builds. The 78 typed diagnostic
+files are byte-verified in a local archive before their owned temporary paths
+retire; original receipts remain unchanged.
+
+Three actual advisory layers—67 hit-free ROM witnesses, source discovery history
+and a native fork capture—also compose and round-trip through PNG unchanged.
+Original layer counts remain distinct and RAM variants remain unmapped to ROM.
+This is bounded authored discovery/transport/state proof, not a whole-game,
+hardware, speaker-audio or cross-build continuation qualification.
+
+Private Bomberman '94 (base HuCard) and Street Fighter II' Champion Edition
+(SF2 board) checks also pass on this source. Static reset discovery retains
+12 and 24 witnesses respectively, stopping explicitly at stack-affecting startup
+RAM clears. Genuine cold/suffix captures feed supported history-3 feedback into
+new consumers: 61 identities/four complete MPR contexts for Bomberman and 951
+identities/ten contexts for SF2. No static closure is invented at the frontier.
+
+| Fresh own-checkpoint window, frame 1 to 3 | Native | Interpreted | Guard misses |
+| --- | ---: | ---: | ---: |
+| Bomberman '94 | 52,704 | 0 | 0 |
+| Street Fighter II' Champion Edition | 41,053 | 0 | 0 |
+
+Both repeat checkpoints are byte-identical; reference runs match full source
+hit counts, WRAM/RGB and canonical typed HOST/CORE with only four tier counters
+projected. Initial bootstrap-only packages remain failed strict comparisons:
+their fallback guard counters differ from reference despite matching guest
+state, and they are not relabeled as native passes. All retail hosts are closed.
+These are three-frame boot-route checks, not title screens, gameplay, campaigns,
+speaker-audio or independent hardware/emulator qualifications. Ys III remains
+untouched. Following proven startup RAM clears statically remains a frontier.
+
+The final `python scripts/check.py` gate passes all **2,936 Python tests** and
+native suites. All source/test/example bytes, 94 test/host executables and four
+DLLs have identical before/after hashes. The gate takes 1,729.58 seconds on this
+host. Separate focused coverage tests (56), controller/fixture tests (22),
+software-browser checks and 1,390 local documentation links also pass. Original
+SDK-change interruptions and strict fallback failures remain failed evidence.
+
 ## Shared coverage maps, dark viewer and resumable input exploration
 
 Source-bound advisory coverage atlases now import/export canonical JSON and PNG,

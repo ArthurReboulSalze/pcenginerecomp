@@ -248,5 +248,53 @@ class ExploreTests(unittest.TestCase):
         with self.assertRaises(ex.ExploreError):ex.explore(directory,self.runner)
         self.assertEqual(target.read_bytes(),b'');self.assertEqual(self.calls,[])
 
+    def test_overflow_retained_result_rechecks_raw_pins_without_promoting_failed_work(self):
+        directory=self.start(choices=[dict(port=0,mask=i,frames=2) for i in range(2)],
+                             max_depth=1,max_identities=1)
+        state=ex.explore(directory,self.runner)
+        resumed=ex.explore(directory,self.runner,max_cases=0)
+        self.assertEqual(resumed['status'],'capped');self.assertEqual(len(resumed['coverage']),1)
+        failed=ex._json(state['nodes'][1]['attempts'][0]['receipt']['path'])
+        self.assertFalse(failed['execution_qualified'])
+        capture=Path(failed['retained_result']['artifacts']['capture']['path'])
+        capture.write_bytes(b'changed diagnostic capture')
+        with self.assertRaises(ex.ExploreError):ex.explore(directory,self.runner,max_cases=0)
+        self.assertEqual(len(self.calls),2)
+
+    def test_normal_exception_keeps_partial_diagnostics_hash_bound_and_failed(self):
+        directory=self.start(max_depth=1)
+        def failure(parent,plan,case):
+            (case/'stderr.log').write_bytes(b'authored guest fault diagnostic')
+            (case/'wire.jsonl').write_bytes(b'authored incomplete wire model')
+            raise ValueError('authored startup or guest fault')
+        state=ex.explore(directory,failure)
+        receipt=ex._json(state['nodes'][0]['attempts'][0]['receipt']['path'])
+        self.assertEqual(state['status'],'failed');self.assertFalse(receipt['execution_qualified'])
+        self.assertEqual({Path(pin['path']).name for pin in receipt['diagnostic_artifacts']},
+                         {'plan.json','stderr.log','wire.jsonl'})
+        self.assertEqual(ex.explore(directory,failure,max_cases=0)['coverage'],[])
+        Path(receipt['diagnostic_artifacts'][0]['path']).write_bytes(b'changed partial evidence')
+        with self.assertRaises(ex.ExploreError):ex.explore(directory,failure,max_cases=0)
+
+    def test_memory_ranges_are_bounded_disjoint_and_snapshot_is_quiescent(self):
+        bad=[[(True,1)],[(0,0)],[(0x1FFFFF,2)],[(0,8192),(8192,1)],[(0,2),(1,2)],[(0,1),(0,1)],[(i,1) for i in range(65)]]
+        for ranges in bad:
+            with self.subTest(ranges=ranges),self.assertRaises(ex.ExploreError):
+                ex.TCPRunner('descriptor','build',memory_ranges=ranges)
+        runner=ex.TCPRunner('descriptor','build',memory_ranges=[(0x100,2),(0x200,1)])
+        status=dict(id=1,paused=True,local_paused=False,frame=3,ticks=99,host={'native_steps':5})
+        class Client:
+            def read_memory_block(self,address,length):return bytes(range(length))
+            def call(self,command):return dict(status,id=2)
+        case=self.root/'snapshot';case.mkdir()
+        evidence=runner._memory(Client(),status,case)
+        data=ex._json(evidence['memory']);self.assertTrue(data['read_only'])
+        self.assertEqual(data['ranges'],[dict(address=0x100,data='0001'),dict(address=0x200,data='00')])
+        class Changed(Client):
+            def call(self,command):return dict(status,id=2,ticks=100)
+        other=self.root/'unstable';other.mkdir()
+        with self.assertRaisesRegex(ex.ExploreError,'Guest changed'):runner._memory(Changed(),status,other)
+        self.assertFalse((other/'memory.json').exists())
+
 
 if __name__=='__main__':unittest.main()

@@ -6,6 +6,25 @@ The implemented runtime models part of the PC Engine/CD hardware and offers
 headless and optional desktop hosts. Complete console compatibility remains
 unqualified.
 
+## Coverage interchange and input discovery
+
+An advisory [coverage atlas](COVERAGE_ATLAS.md) binds an exact raw source hash
+and size to reported classifications, lineage and complete PC/MPR/byte identities.
+JSON and PNG carry the same canonical document; optional legacy channels report
+their losses. Raw file coordinates are independent of CPU mapping, and neither
+foreign classifications nor colors authorize emission. A self-contained dark
+HTML viewer consumes this contract without networking, image decoding or GPU
+rendering. Residual/padding/pointer analysis retains explicit hypotheses.
+
+The [input explorer](INPUT_EXPLORATION.md) operates above the existing launcher,
+TCP client and schema-2 routes. Each child restores its parent's own-package
+checkpoint in a fresh headless process and performs ordinary input/frame steps.
+Immutable claims precede case output; resume reconstructs mutable frontier
+state from source-bound config and retained receipts. Exact checkpoint hashes
+deduplicate states. Partial attempts remain failed, and explicit recovery
+requires retirement of their former host. Inferred branch/IRQ states and
+unproven liveness equivalence are outside this controller's execution contract.
+
 Track-mode CD audio decoding recognizes exactly TOC track count + 1 as the
 leadout coordinate. [D9 end handling](CD_AUDIO_LEADOUT.md) uses the existing
 inclusive stop clamp; D8 retains its separate out-of-range CHECK CONDITION.

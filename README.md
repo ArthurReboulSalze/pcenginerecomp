@@ -82,6 +82,17 @@ Extensions preserve each original file, source identity, selection stage and
 historical counts. Existing profiles and history versions keep their original
 limits; increasing coverage does not require discarding earlier provenance.
 
+[Coverage atlases](docs/COVERAGE_ATLAS.md) exchange source-bound code/data maps
+through JSON and PNG, including an advisory deepeel bridge. Open the generated
+**offline dark viewer** to filter evidence, inspect full instruction contexts and
+find unexplained regions. Original input counts and inferred labels stay distinct.
+
+[Resumable input exploration](docs/INPUT_EXPLORATION.md) tries explicit input
+choices from same-build checkpoints in fresh headless processes. Durable claims,
+revalidated receipts and a saved frontier let discovery continue after an
+interruption. The [authored example](examples/coverage-explorer/README.md)
+combines exploration, native/reference checks and atlas export without a ROM.
+
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The
 [authored example](examples/title-adapter/README.md) demonstrates independent
@@ -261,8 +272,10 @@ Research, comparisons and shared ideas from
 [Geargrafx](https://github.com/drhelius/Geargrafx),
 [RondoRecomp](https://github.com/gminustwo/RondoRecomp),
 [PCERecomp](https://github.com/Fabiano-Gelain/PCERecomp),
-[YsRecomp](https://github.com/Fabiano-Gelain/YsRecomp) and
-[Dungeon Explorer PC](https://github.com/gorigamia/dungeon-explorer-pc)
+[YsRecomp](https://github.com/Fabiano-Gelain/YsRecomp),
+[Dungeon Explorer PC](https://github.com/gorigamia/dungeon-explorer-pc),
+[deepeel](https://github.com/r043v/deepeel) and
+[m0boy](https://github.com/r043v/m0boy)
 have helped this project. [Source credits and licensing](THIRD_PARTY.md)
 record the applicable attribution and reuse terms.
 

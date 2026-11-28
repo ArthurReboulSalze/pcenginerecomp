@@ -24,6 +24,8 @@
 - [Resident-source composition and proven stack transfers](RESIDENT_FAR_CALLS.md)
 - [Observation histories](OBSERVATION_HISTORY.md) and [mixed observation profiles](OBSERVATION_PROFILES.md)
 - [Native coverage gaps](NATIVE_GAPS.md)
+- [Coverage interchange, deepeel PNGs and offline dark viewer](COVERAGE_ATLAS.md)
+- [Resumable checkpoint/input exploration](INPUT_EXPLORATION.md)
 - [Compare native extensions](NATIVE_EXTENSIONS.md)
 
 Advanced analysis includes [ROM data](ROM_DATA.md), [register evaluation](REGISTER_EVAL.md),

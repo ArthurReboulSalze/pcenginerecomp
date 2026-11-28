@@ -452,6 +452,33 @@ def main(argv=None):
         extension.add_argument('--'+side+'-history', type=Path)
     extension.add_argument('--out', required=True, type=Path,
         help='New private comparison report; never overwritten')
+    atlas = commands.add_parser('coverage-export', help='Export a private source-bound advisory coverage atlas')
+    atlas.add_argument('image', type=Path, help='Exact raw source file; never embedded')
+    atlas_input = atlas.add_mutually_exclusive_group()
+    atlas_input.add_argument('--capture', type=Path)
+    atlas_input.add_argument('--history', type=Path)
+    atlas.add_argument('--physical-base', type=lambda s: int(s, 0), help='Explicit advisory linear physical-to-file subtraction base; no mapper inference')
+    atlas.add_argument('--format', choices=('json', 'png'), default='json')
+    atlas.add_argument('--deepeel-compat', action='store_true', help='Explicit lossy legacy map channels alongside the exact atlas; PNG only')
+    atlas.add_argument('--out', type=Path, required=True)
+    atlas_import = commands.add_parser('coverage-import', help='Import source-bound atlas JSON/PNG or advisory deepeel PNG')
+    atlas_import.add_argument('input', type=Path)
+    atlas_import.add_argument('--image', type=Path, required=True)
+    atlas_import.add_argument('--out', type=Path, required=True)
+    atlas_view = commands.add_parser('coverage-view', help='Write a private self-contained interactive HTML coverage viewer')
+    atlas_view.add_argument('atlas', type=Path)
+    atlas_view.add_argument('--image', type=Path, help='Optionally recheck exact source bytes and linked witnesses')
+    atlas_view.add_argument('--out', type=Path, required=True)
+    advice = commands.add_parser('coverage-analyze', help='Rank advisory residuals and inspect explicit raw-file padding/pointer hypotheses')
+    advice.add_argument('atlas', type=Path)
+    advice.add_argument('--image', type=Path)
+    advice.add_argument('--padding', action='store_true')
+    advice.add_argument('--min-padding', type=int, default=64)
+    advice.add_argument('--min-gap', type=int, default=1)
+    advice.add_argument('--max-regions', type=int, default=4096)
+    advice.add_argument('--pointer-range', type=physical_range, help='Explicit raw-file START:LENGTH, complete little-endian 16-bit entries')
+    advice.add_argument('--pointer-base', type=lambda s: int(s, 0), help='Explicit subtraction base for advisory pointer targets')
+    advice.add_argument('--out', type=Path, required=True)
     args = parser.parse_args(argv)
     return run_command(args)
 
@@ -474,7 +501,47 @@ def emission_arguments(capture):
 
 def run_command(args):
     try:
-        if args.command == "doctor":
+        if args.command in ('coverage-export', 'coverage-import', 'coverage-view', 'coverage-analyze'):
+            from .coverage_atlas import export_atlas, load_atlas, write_atlas
+            if args.command == 'coverage-export':
+                if args.deepeel_compat and args.format != 'png':
+                    raise ValueError('Deepeel compatibility channels require PNG output')
+                if args.history is not None:
+                    history_root = args.history if args.history.is_dir() else args.history.parent
+                    if args.out.resolve().is_relative_to(history_root.resolve()):
+                        raise ValueError('Coverage output cannot modify a closed input history')
+                value = export_atlas(args.image, capture_path=args.capture, history_path=args.history, physical_base=args.physical_base)
+                if args.format == 'png':
+                    from .coverage_png import export_png
+                    export_png(value, args.out, deepeel_compat=args.deepeel_compat)
+                else:
+                    write_atlas(value, args.out)
+            elif args.command == 'coverage-import':
+                with args.input.open('rb') as stream:
+                    signature = stream.read(8)
+                if signature == b'\x89PNG\r\n\x1a\n':
+                    from .coverage_png import import_png
+                    value = import_png(args.input, args.image)
+                else:
+                    value = load_atlas(args.input, args.image)
+                write_atlas(value, args.out)
+            else:
+                value = load_atlas(args.atlas, args.image)
+                if args.command == 'coverage-view':
+                    from .coverage_viewer import write_viewer
+                    write_viewer(value, args.out)
+                else:
+                    from .coverage_analysis import analyze_atlas
+                    result = analyze_atlas(value, args.image, min_gap=args.min_gap,
+                        max_regions=args.max_regions, padding=args.padding, min_padding=args.min_padding,
+                        pointer_range=args.pointer_range, pointer_base=args.pointer_base)
+                    with args.out.open('x', encoding='utf-8', newline='\n') as stream:
+                        json.dump(result, stream, sort_keys=True, separators=(',', ':'), allow_nan=False)
+                        stream.write('\n')
+            print(json.dumps(dict(out=str(args.out), format=value['format'], advisory=True,
+                                  execution_evidence=False, identities=len(value['identities']),
+                                  source=value['source']), indent=2))
+        elif args.command == "doctor":
             print(json.dumps({"version": __version__, "python": sys.version.split()[0],
                               "tools": {name: shutil.which(name) for name in ("cmake", "ninja", "clang++", "git")},
                               "libchdr": str(library_default()) if library_default() else None,

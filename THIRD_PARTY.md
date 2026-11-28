@@ -91,3 +91,18 @@ Optional supplied compiler bundles retain their original files/notices and
 executable permissions. The exporter verifies bytes and requires notices; it
 does not determine all redistribution obligations or supply a compiler license.
 No compiler bundle is checked into this source repository.
+
+## deepeel and m0boy discovery research
+
+r043v's [deepeel](https://github.com/r043v/deepeel/tree/a9050514293c2e82f5f89faf8fc9d61745f1fdce)
+and [m0boy](https://github.com/r043v/m0boy/tree/1725a80847851dfa08584a48af3240b1ae5f5067)
+informed source coverage atlases, evidence visualization, residual suggestions
+and resumable input exploration. Both repositories publish MIT notices. The
+toolkit implementation is authored here; no foreign emulator, runtime state,
+game media or generated game program is vendored. PNG metadata interpretation
+references deepeel's `src/report/map.c` and coverage declarations. An isolated
+private test compiles the unchanged pinned m0boy PNG reader against an existing
+miniz compatibility dependency; that reference reader is not linked into or
+distributed with the toolkit. See [coverage interchange](docs/COVERAGE_ATLAS.md)
+and [input exploration](docs/INPUT_EXPLORATION.md) for the adopted mechanisms,
+validation scope and preserved evidence boundaries.

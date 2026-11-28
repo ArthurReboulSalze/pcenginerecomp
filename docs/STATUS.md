@@ -1,5 +1,61 @@
 # Current status — 28 November 2026
 
+## Shared coverage maps, dark viewer and resumable input exploration
+
+Source-bound advisory coverage atlases now import/export canonical JSON and PNG,
+retain capture/history lineage and complete PC/MPR/byte identities, and import
+deepeel classifications with their evidence labels. Foreign reported counts and
+inferred labels remain advisory. An opt-in legacy PNG bridge preserves available
+original channels or explicitly reports conservative projection and omitted
+payloads; it never invents execution coverage. Raw-file offsets require an
+explicit byte-checked projection rather than an assumed CPU/disc mapping.
+
+The self-contained dark HTML viewer provides a bounded memory map, evidence and
+nature filters, residual navigation, independent mapped/unmapped instruction
+contexts and exact JSON download. Desktop/mobile software-browser checks pass
+at 1440 and 390 CSS pixels, with no external requests or script exceptions.
+U64 counters retain their exact decimal values. GPU compositing/rasterization
+were disabled, and no owner-facing browser window was opened. Source-bound
+residual, uniform-padding and explicit pointer-table advice remains separate
+from code admission.
+
+The input explorer creates fresh headless own-package checkpoint forks for
+ordinary input choices. Immutable claims precede output; restart reconstructs
+tree state, frame/case counters, coverage and checkpoint deduplication from
+retained receipts. Interrupted output is preserved and recovery explicitly
+requires retirement of the prior host. Launch/route/wire/output artifacts are
+hash-bound; callback adapters remain a caller trust boundary. No PC, RAM,
+condition flag or asynchronous IRQ is forced by this controller.
+
+On 142 production files, source SHA256
+`2d194ccfd27e23d61e24ac7c8843283c7c66522cfb80a8c5f21fb775bc0004d1`,
+the fresh authored recovery-build example passes two 12-frame TCP input forks:
+each retires 329,343 native / zero interpreted instructions with zero guards.
+The separate reference fork retires 329,343 interpreted / zero native
+instructions; original source-key counts and canonical typed full HOST/CORE
+comparison agree under the existing four-tier-counter policy. The 25,579-native
+prefix, 39 pending PCM frames and 759-frame WAV origin remain imported work.
+The frontier retains ten full source identities; completed resume adds zero
+claims. Atlas JSON/PNG round-trip and viewer generation pass on that actual
+capture. This is bounded authored same-build proof, not a retail campaign,
+hardware test, cross-build continuation or whole-game completeness claim.
+
+An unchanged pinned m0boy PNG reader also passes seven authored compatibility
+cases against these transport mechanisms, including preserved payload bytes and
+CRC rejection. This qualifies its container reader, not m0boy game execution.
+Research/adoption decisions and source credits are in
+[coverage atlases](COVERAGE_ATLAS.md) and [input exploration](INPUT_EXPLORATION.md).
+Existing MPR-based code sharing is retained; foreign fast-mode flag shortcuts
+do not replace precise per-instruction observation semantics. ABI 29 is unchanged.
+
+The full `scripts/check.py` gate passes 2,906 Python tests and all native suites
+with dummy video/software rendering and dummy audio. All bound source files,
+94 native executables and four DLLs are unchanged across the run; compressed
+logs match their original stream digests. Independent review checks the live
+frontier, raw journals/captures, exact duplicate checkpoints, typed comparison
+archive and matching JSON/PNG/HTML evidence. Ys III's active run and packages
+remain untouched.
+
 ## Histories beyond 256 captures
 
 Opt-in observation history version 3 retains up to 4,096 original captures and

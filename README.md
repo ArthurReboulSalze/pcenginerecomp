@@ -73,7 +73,8 @@ evidence; a [reproducible example](examples/checkpoint-continuation/README.md)
 covers recovery and cache producers.
 Repeated lowering checks within one verified operation reuse an exact generated-code
 proof after fresh input checks. The [lowering benchmark](docs/PERFORMANCE.md#operation-local-lowering-proofs)
-measures this separately from compilation and gameplay.
+measures this separately from compilation and gameplay. SDK identity checks now
+avoid duplicate Git work while still hashing every relevant source byte.
 
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The

@@ -123,7 +123,8 @@ requires additional raw closure checks; those checks can outweigh cheap lowering
 on small graphs. Measure the intended consumer graph rather than extrapolating
 from instruction counts or the number of avoided passes.
 
-Two Windows AB/BA runs used declared NOP graphs. The larger case had 32,768
+Initial measurements, before the fingerprint optimization below, used two Windows
+AB/BA runs with declared NOP graphs. The larger case had 32,768
 source and 65,536 destination identities over a 16 KiB authored image, varying
 an unused MPR page to distinguish source contexts. Both modes retained
 parsed-project reuse. Each phase requested
@@ -140,6 +141,36 @@ on average in these observations. Timings include the
 instrumentation and final raw seal; other machine activity was uncontrolled.
 These authored graphs contain no execution hits. They establish neither a
 retail migration speedup nor compilation, native dispatch or hardware accuracy.
+
+### Reducing small-graph fingerprint overhead
+
+SDK identity checks now ask Git for the repository root and HEAD together, rather
+than starting two processes. Canonical relative filenames are computed once, and
+excluded filenames are filtered before file-type checks. Every call still walks
+the original source namespace, obtains fresh file sizes and streams every selected
+byte. Fingerprint encoding, Git-root/exported-SDK behavior and the validation
+boundaries are unchanged; this is not a cached SDK identity.
+
+A scoped profile identified 17 SDK checks and 34 Git processes. An interleaved
+old/new/new/old comparison then repeated the existing fresh/reused AB/BA benchmark
+on each version, using 8,192/16,384 authored identities. Both SDKs were real Git
+roots: an exported SDK nested inside another repository would exercise a different
+Git path and make this comparison misleading. Observer scripts, generated proofs,
+source observations, options and non-descriptor input bytes matched. Descriptors
+intentionally differed in SDK binding and path. Each reused phase retained the
+same 393 snapshot reads and 85 content-revalidation calls across versions.
+
+| SDK identity implementation | Mean fresh lowering, seconds | Mean reused proofs, seconds | Reused / fresh |
+| --- | ---: | ---: | ---: |
+| Previous | 3.684 | 4.001 | 1.086 |
+| One Git query, canonical names once | 3.545 | 3.554 | 1.003 |
+
+Reused phases ranged from 3.798–4.209 seconds before and 3.417–3.792 seconds
+afterward: about 11.2% less elapsed time on average. Their mean overhead against
+fresh lowering fell from 8.6% to about 0.3%. Fresh/reused timing ranges overlap,
+so this does not establish universally zero overhead. These are four samples
+per version/mode on one Windows host with uncontrolled concurrent activity;
+they do not predict retail admission, compilation or gameplay performance.
 
 ## Authored dispatch workload
 

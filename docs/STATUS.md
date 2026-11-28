@@ -1,5 +1,42 @@
 # Current status — 28 November 2026
 
+## Lower fixed SDK-check overhead
+
+SDK fingerprinting now obtains the Git root and HEAD in one process, computes
+canonical relative names once and filters excluded filenames before file-type
+checks. Its byte encoding and source selection are unchanged. Every relevant
+byte is still read on every call; epoch, lowering-proof, compiler, dependency,
+package, checkpoint and permit validation boundaries were not changed.
+
+The [small-graph comparison](PERFORMANCE.md#reducing-small-graph-fingerprint-overhead)
+used interleaved old/new/new/old versions with the same authored 8,192/16,384
+identities, scripts, options and generated proofs. Mean reused-check time fell
+from 4.001 to 3.554 seconds, about 11.2%. Mean overhead over fresh lowering fell
+from 8.6% to about 0.3%, with overlapping timing ranges. All raw-validation call
+counts remained equal. These observations do not establish a retail, compilation
+or guest-throughput speedup.
+
+On 138 production files, SHA256
+`02581d8f816f4adce41e6a5362b92b3229a9d92d74ba8e9aff23aabe77453d01`,
+178 focused tests pass with zero skips. The independent legacy-format oracle,
+Git-root/nested/unborn/worktree cases, exported SDKs, symlinks, untracked files,
+namespace changes and timestamp-preserving byte edits are covered. Two fresh
+authored recovery producers also pass the TCP/checkpoint workflow: destination
+native/repeat suffixes each retire 329,343 native / zero interpreted instructions
+with zero guards, matching reference under the existing four-tier-counter policy.
+Native repeat checkpoints are byte-identical; 39 pending PCM frames and the
+759-frame source WAV cursor survive import. The source baseline has its one
+expected fallback/guard miss; imported prefix work remains separate. Admission
+still performs two real emissions and each independent destination launch two.
+All 214 private proof files were losslessly archived after byte verification;
+the temporary authored build scope was retired. This is not retail, physical
+audio/GPU or cross-SDK checkpoint qualification. ABI 29 is unchanged.
+
+The full `scripts/check.py` gate passes 2,844 Python tests and the native suites
+with dummy video/software rendering and dummy audio. All bound source files,
+94 executables and four DLLs are unchanged across the run. Compressed raw logs
+were checked against their original stream digests.
+
 ## Operation-local lowering proofs
 
 [Continuation admission](CHECKPOINT_CONTINUATIONS.md) now regenerates each exact

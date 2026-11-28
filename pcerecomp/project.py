@@ -40,29 +40,30 @@ def source_identity(root: Path) -> dict:
     byte count, NUL, exact file bytes. Caches, docs and tests are not code inputs.
     """
     root = root.resolve()
-    paths = [root / "CMakeLists.txt"]
+    paths = [("CMakeLists.txt", root / "CMakeLists.txt")]
+    suffixes = {".py", ".cpp", ".hpp", ".h", ".cmake"}
     for directory in SOURCE_DIRS:
         base = root / directory
         if not base.is_dir():
             raise ValueError(f"Missing tool source directory: {directory}")
-        paths.extend(p for p in base.rglob("*") if p.is_file()
-                     and "__pycache__" not in p.parts
-                     and p.suffix in {".py", ".cpp", ".hpp", ".h", ".cmake"})
+        paths.extend((p.relative_to(root).as_posix(), p) for p in base.rglob("*")
+                     if p.suffix in suffixes and "__pycache__" not in p.parts
+                     and p.is_file())
     digest = hashlib.sha256()
-    for path in sorted(paths, key=lambda p: p.relative_to(root).as_posix()):
-        name = path.relative_to(root).as_posix().encode("utf-8")
+    for relative, path in sorted(paths, key=lambda item: item[0]):
+        name = relative.encode("utf-8")
         digest.update(name + b"\0" + str(path.stat().st_size).encode() + b"\0")
         with path.open("rb") as stream:
             for block in iter(lambda: stream.read(1024 * 1024), b""):
                 digest.update(block)
     revision = None
     try:
-        top = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel"],
-                             capture_output=True, text=True, check=False)
-        if top.returncode == 0 and Path(top.stdout.strip()).resolve() == root:
-            result = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"],
-                                    capture_output=True, text=True, check=False)
-            if result.returncode == 0:revision=result.stdout.strip()
+        result = subprocess.run(["git", "-C", str(root), "rev-parse", "--show-toplevel", "HEAD"],
+                                capture_output=True, text=True, check=False)
+        if result.returncode == 0:
+            top, separator, head = result.stdout.rstrip("\r\n").rpartition("\n")
+            if separator and Path(top.strip()).resolve() == root:
+                revision = head.strip()
     except FileNotFoundError:
         pass # Exported SDK metadata below is required when Git is unavailable.
     exported=root/'pce-sdk.json'

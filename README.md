@@ -71,6 +71,9 @@ LLVM-MinGW build producer; it does not convert older or arbitrary cross-build
 states. Recovery builds, including resumed builds, can also supply that audit
 evidence; a [reproducible example](examples/checkpoint-continuation/README.md)
 covers recovery and cache producers.
+Repeated lowering checks within one verified operation reuse an exact generated-code
+proof after fresh input checks. The [lowering benchmark](docs/PERFORMANCE.md#operation-local-lowering-proofs)
+measures this separately from compilation and gameplay.
 
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The

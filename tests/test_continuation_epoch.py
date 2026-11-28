@@ -106,5 +106,141 @@ class ContinuationEpochTests(unittest.TestCase):
         self.assertIsNone(current_epoch())
 
 
+# Lowering tests use real emitted source graphs. Package/compiler/probe boundaries
+# are mocked and do not represent audited producer or runtime qualification.
+import copy
+from pcerecomp import emitter, project
+from pcerecomp.verification_epoch import verified_input_epoch
+from tests.test_lowering_epoch import actual_consumer, alter_same_metadata, proof
+from tests.test_history import row
+from tests import test_checkpoint_continuation as continuation_fixtures
+
+
+class LoweringContinuationEpochTests(unittest.TestCase):
+    def pair(self):
+        source=actual_consumer(self)
+        destination=actual_consumer(self,rows=[row(),row(0x4002,(0xA2,7))])
+        bundles={str(b.fixture.descriptor.resolve()):b for b in (source,destination)}
+        def package(descriptor,build):
+            bundle=bundles[str(Path(descriptor).resolve())]
+            tag='a' if bundle is source else 'b'
+            binary=Path(build)/'pce-consumer.exe'
+            built=dict(binary=str(binary),output_files={'pce-consumer.exe':tag*64})
+            return copy.deepcopy(bundle.checked),built,binary,tag*64
+        original_identity=project.source_identity
+        implementation_root=Path(continuation.__file__).resolve().parent.parent
+        def sdk_identity(path):
+            # Authenticate the tiny fixture SDK normally. Only _admit's check
+            # that its *controller* is that SDK is replaced for this unit test.
+            if Path(path).resolve()==implementation_root:return source.checked['tool_identity']
+            return original_identity(path)
+        arguments=(source.fixture.descriptor,source.root/'source-build',
+                   destination.fixture.descriptor,destination.root/'destination-build',
+                   source.observations,destination.observations)
+        audit=dict(shared=dict(compiler='authored-boundary-only'),effective_policy=dict(flags=['-O2']))
+        return source,destination,arguments,package,sdk_identity,audit
+
+    def test_source_destination_each_lower_once_but_both_outer_audits_run_every_time(self):
+        source,destination,args,package,identity,audit=self.pair()
+        with patch.object(project,'_verified_package',side_effect=package) as packages, \
+             patch.object(project,'source_identity',side_effect=identity), \
+             patch.object(continuation,'_audit',return_value=audit) as audits, \
+             patch.object(emitter,'emit_history',wraps=emitter.emit_history) as emitted:
+            with verified_input_epoch() as epoch:
+                first=continuation._admit(*args)
+                second=continuation._admit(*args)
+                self.assertEqual(first,second)
+                self.assertTrue(first[2]['comparison']['strict_additive'])
+                self.assertEqual([x['policy'] for x in first[2]['lowering']],['exact-sdk-reemission-v1']*2)
+                self.assertEqual(emitted.call_count,2)
+                self.assertEqual(packages.call_count,4)
+                self.assertEqual(audits.call_count,4)
+            self.assertEqual(epoch._proofs,{})
+            # No result is retained across outer operations or standalone calls.
+            continuation._admit(*args);continuation._admit(*args)
+            self.assertEqual(emitted.call_count,6)
+            self.assertEqual(packages.call_count,8)
+            self.assertEqual(audits.call_count,8)
+
+    def test_changed_compiler_audit_after_warm_lowerings_still_refuses(self):
+        source,destination,args,package,identity,audit=self.pair()
+        calls=0
+        def fresh_audit(*values):
+            nonlocal calls
+            calls+=1
+            if calls==3:raise ValueError('authored compiled dependency changed')
+            return copy.deepcopy(audit)
+        with patch.object(project,'_verified_package',side_effect=package) as packages, \
+             patch.object(project,'source_identity',side_effect=identity), \
+             patch.object(continuation,'_audit',side_effect=fresh_audit), \
+             patch.object(emitter,'emit_history',wraps=emitter.emit_history) as emitted:
+            with self.assertRaisesRegex(ValueError,'compiled dependency changed'):
+                with verified_input_epoch() as epoch:
+                    continuation._admit(*args)
+                    continuation._admit(*args)
+            self.assertEqual(emitted.call_count,2)
+            self.assertEqual(packages.call_count,4)
+            self.assertEqual(calls,3)
+            self.assertEqual(epoch._proofs,{})
+
+    def test_changed_package_after_warm_lowerings_is_not_hidden_by_reuse(self):
+        source,destination,args,package,identity,audit=self.pair()
+        calls=0
+        def fresh_package(*values):
+            nonlocal calls
+            calls+=1
+            if calls==3:raise ValueError('authored package bytes changed')
+            return package(*values)
+        with patch.object(project,'_verified_package',side_effect=fresh_package), \
+             patch.object(project,'source_identity',side_effect=identity), \
+             patch.object(continuation,'_audit',return_value=audit) as audits, \
+             patch.object(emitter,'emit_history',wraps=emitter.emit_history) as emitted:
+            with self.assertRaisesRegex(ValueError,'package bytes changed'):
+                with verified_input_epoch() as epoch:
+                    continuation._admit(*args)
+                    continuation._admit(*args)
+            self.assertEqual(emitted.call_count,2)
+            self.assertEqual(audits.call_count,2)
+            self.assertEqual(calls,3)
+            self.assertEqual(epoch._proofs,{})
+
+    def test_mutated_destination_generated_header_refuses_before_a_new_audit(self):
+        source,destination,args,package,identity,audit=self.pair()
+        with patch.object(project,'_verified_package',side_effect=package), \
+             patch.object(project,'source_identity',side_effect=identity), \
+             patch.object(continuation,'_audit',return_value=audit) as audits, \
+             patch.object(emitter,'emit_history',wraps=emitter.emit_history) as emitted:
+            with self.assertRaises(ValueError):
+                with verified_input_epoch() as epoch:
+                    continuation._admit(*args)
+                    alter_same_metadata(next(destination.module.glob('*.hpp')))
+                    continuation._admit(*args)
+            self.assertEqual(emitted.call_count,2)
+            self.assertEqual(audits.call_count,2)
+            self.assertEqual(epoch._proofs,{})
+
+    def test_receipt_permit_is_read_again_despite_an_unrelated_warm_lowering_proof(self):
+        bundle=actual_consumer(self)
+        fixture=continuation_fixtures.CheckpointContinuationTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        receipt=fixture.admission_fixture()
+        receipt['source_checkpoint']=continuation._checkpoint(fixture.checkpoint())
+        path=fixture.write_admission(receipt)
+        with patch.object(continuation,'_admit',return_value=(None,None,receipt['binding'])) as admitted, \
+             patch.object(project,'prepare_launch',return_value=dict(command=[])) as planned, \
+             patch.object(emitter,'emit_history',wraps=emitter.emit_history) as emitted:
+            with self.assertRaises(ValueError):
+                with verified_input_epoch() as epoch:
+                    proof(bundle)
+                    plan=continuation.prepare_continuation_launch(path)
+                    self.assertIn('--checkpoint-continuation',plan['command'])
+                    alter_same_metadata(fixture.root/'permit.pcecp')
+                    with self.assertRaisesRegex(ValueError,'permit changed'):
+                        continuation.prepare_continuation_launch(path)
+            self.assertEqual(emitted.call_count,1)
+            self.assertEqual(admitted.call_count,2)
+            self.assertEqual(planned.call_count,1)
+            self.assertEqual(epoch._proofs,{})
+
+
 if __name__ == '__main__':
     unittest.main()

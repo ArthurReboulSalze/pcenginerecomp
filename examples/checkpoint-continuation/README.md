@@ -41,3 +41,57 @@ suffix retired 329,343 native with zero fallback. Pending 39 PCM frames and the
 same 329,343 operations through the interpreter.
 
 See [supported continuation contracts](../../docs/CHECKPOINT_CONTINUATIONS.md).
+
+## Measure operation-local lowering reuse
+
+Add `--benchmark-lowering` to an invocation above to record real emitter and
+raw-check metrics without changing its guest route:
+
+```powershell
+python examples/checkpoint-continuation/workflow.py --toolchain-root PATH_TO_BUNDLE --source-producer recovery --destination-producer recovery --benchmark-lowering --out .local/continuation-lowering
+```
+
+The controlled comparison uses the original complete fresh lowering gate versus
+the normal scoped gate. Both sides share parsed-project validation within a
+fresh operation-local epoch. AB/BA order repeats the comparison; every request
+still calls `project.verify`, original emitter functions are counted rather than
+replaced, proofs must match, and original input hashes must remain unchanged.
+Each baseline phase performs four real emissions; each scoped phase performs two
+and reuses the two proven results. A standalone diagnostic is reported separately,
+since it also lacks parsed-project reuse and is not a clean measure of this change.
+
+The report also counts actual lowering during continuation admission and launch
+preparation. Admission proves each producer once across its internal repeated
+checks. Each subsequent destination launch still freshly proves both producers.
+These scopes close before normal guest execution: no cached launch argv or
+capability is carried through a running native/reference suffix.
+
+A larger offline fixture needs no compiler or game:
+
+```powershell
+New-Item -ItemType Directory -Force .local | Out-Null
+python scripts/benchmark_lowering.py --out .local/lowering-8192.json
+```
+
+It creates 8,192 source and 16,384 destination **declared** NOP identities, emits
+real modules, and repeats the same controlled comparison. It records no guest
+retirements or capture hits. New authored graphs and re-emission scratch use
+owned temporary directories and are removed before the compact report is saved.
+`--source-identities 1024` selects a smaller smoke fixture. To test a larger
+identity catalogue without increasing the authored code image:
+
+```powershell
+python scripts/benchmark_lowering.py --source-identities 32768 --out .local/lowering-32768.json
+```
+
+That option declares 32,768 source and 65,536 destination identities over the
+same 16 KiB NOP image. Fetch slots 2/3 remain mapped to banks `$80/$81`; only
+unused MPR slot 6 varies across two source and four destination contexts.
+Logical PCs and source offsets repeat within that image, while every complete
+PC/MPR/source identity is distinct. These are authenticated static byte
+witnesses, not additional code bytes or executed paths.
+
+Snapshot counters cover the actual snapshot readers and content revalidations,
+not all filesystem I/O. The observation wrappers always run the original
+functions; timing includes their overhead. Results apply to the exact authored
+graphs and options, not general build-time or gameplay throughput guarantees.

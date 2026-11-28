@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import struct
 import subprocess
 import tempfile
@@ -83,14 +84,133 @@ def _catalogue_arguments(checked, observations):
     return {}
 
 
-def _reemit(checked, observations, arguments):
-    """Prove artifacts equal this exact SDK's reviewed direct-operation emitter."""
-    from . import emitter
-    manifest=project._module_manifest(checked['files']['module_manifest'])
-    options=dict(exclude_ranges=[(row['start'],row['length']) for row in manifest['excluded_physical_ranges']],
+def _lowering_options(manifest):
+    return dict(exclude_ranges=[(row['start'],row['length']) for row in manifest['excluded_physical_ranges']],
         partition_size=manifest['partition_size'],single_unit=not manifest['partitioned'],
         partition_layout=manifest.get('partition_layout','balanced'),
         native_span='native_span' in manifest,operand_sharing='operand_sharing' in manifest)
+
+
+def _argument_paths(arguments):
+    """Canonical internal path arguments; alternate graph requests stay fresh."""
+    if type(arguments) is not dict or set(arguments)-{'image_path','observation_history','source_images'}:
+        return None
+    def path(value):
+        if value is None:return None
+        if not isinstance(value,(str,Path)):raise TypeError('Lowering argument is not a path')
+        return os.path.abspath(os.fspath(value))
+    try:
+        result={}
+        for name,value in arguments.items():
+            if name=='source_images' and value is not None:
+                if type(value) is not dict or any(type(key) is not str for key in value):return None
+                result[name]={key:path(item) for key,item in value.items()}
+            else:result[name]=path(value)
+        return result
+    except (TypeError,ValueError):
+        return None
+
+
+def _reemit(checked, observations, arguments):
+    """Reuse only an operation-local exact lowering proof with fresh raw checks."""
+    epoch=current_epoch()
+    try:
+        required={'descriptor','config','tool_root','tool_identity','revision_override',
+                  'files','identities','descriptor_sha256'}
+        lowerer=Path(__file__).resolve().parent.parent
+        if epoch is None or not required<=checked.keys():
+            return _reemit_fresh(checked,observations,arguments)
+        # The caller normally admitted this exact project immediately before
+        # lowering. Match its detached metadata without repeating that raw pass;
+        # the proof's pre/post/hit/final callbacks still recheck the full graph.
+        actual=copy.deepcopy(checked)
+        validate_project=epoch.project_revalidator(actual,missing_ok=True)
+        if validate_project is None:
+            project.verify(actual['descriptor'],allow_revision_override=actual['revision_override'])
+            validate_project=epoch.project_revalidator(actual)
+        same_lowerer=Path(actual['tool_root']).resolve()==lowerer
+        lowerer_identity=actual['tool_identity'] if same_lowerer else project.source_identity(lowerer)
+        def fresh_checked():
+            # Alternate inputs receive no reusable proof, but this full checked
+            # request must still be fresh on both sides of its real lowering.
+            validate_project()
+            value=_reemit_fresh(actual,observations,arguments)
+            validate_project()
+            return value
+        observation=Path(os.path.abspath(observations))
+        for name in ('module_declared_roots','module_observation_history','module_observation_profile'):
+            if name in actual['files']:
+                # A same-content index alias can change its relative graph root.
+                # Only the original admitted spelling has retained member callbacks.
+                if str(observation)!=os.path.abspath(actual['files'][name]):
+                    return fresh_checked()
+                break
+        supplied=_argument_paths(arguments)
+        canonical_arguments=_catalogue_arguments(actual,observation)
+        canonical=_argument_paths(canonical_arguments)
+        if supplied is None or not _same(supplied,canonical):
+            return fresh_checked()
+        manifest=project._module_manifest(actual['files']['module_manifest'])
+        known={os.path.abspath(path):actual['identities'][name] for name,path in actual['files'].items()}
+        extras=SnapshotStore()
+        def pin(path, expected=None):
+            spelling=os.path.abspath(path)
+            if spelling in known:
+                _require(expected is None or known[spelling]==expected,'lowering input digest differs from project binding')
+            else:extras.bind(Path(spelling),expected_sha256=expected)
+        original=next((manifest[name] for name in ('declared_roots_sha256','observation_history_sha256',
+            'observation_profile_sha256','code_capture_sha256') if name in manifest),None)
+        _require(original is not None,'module lacks an original lowering input')
+        pin(observation,original)
+        # Arguments above equal the original admitted graph, not an alternate
+        # graph whose index alone would fail to cover its relative members.
+        for name,value in supplied.items():
+            if value is None:continue
+            for path in value.values() if name=='source_images' else (value,):pin(path)
+        module=actual['files']['module_manifest'].parent
+        def generated_members():
+            members=[]
+            # Manifests authorize direct generated files, not arbitrary nested
+            # consumer/build/output trees. Compiler dependency auditing is separate.
+            for path in module.iterdir():
+                if path.suffix.lower() not in ('.cpp','.hpp','.h','.inc'):continue
+                info=path.lstat()
+                if path.is_symlink() or getattr(info,'st_file_attributes',0)&0x400:
+                    raise ValueError('Generated-code namespace contains a link')
+                if stat.S_ISDIR(info.st_mode):continue
+                _require(stat.S_ISREG(info.st_mode),'generated-code member is not an ordinary file')
+                members.append(path.name)
+            return tuple(sorted(members))
+        membership=generated_members()
+        for name in membership:pin(module/name)
+        def validate():
+            validate_project()
+            extras.revalidate()
+            # The admitted SDK validator above already hashes this same tree.
+            # Tiny/foreign fixture SDKs need an additional current-lowerer check.
+            if not same_lowerer:
+                _require(_same(project.source_identity(lowerer),lowerer_identity),
+                         'current lowerer source identity changed within lowering proof')
+            _require(generated_members()==membership,'generated-code namespace changed within lowering proof')
+        key='lowering-v1:'+_digest(dict(policy='exact-sdk-reemission-v1',
+            lowerer=dict(path=str(lowerer),identity=lowerer_identity),
+            descriptor=os.path.abspath(actual['descriptor']),binding=project._binding(actual),
+            files={name:os.path.abspath(path) for name,path in actual['files'].items()},
+            observations=str(observation),arguments=supplied,options=_lowering_options(manifest),
+            manifest_sha256=actual['identities']['module_manifest'],
+            generated_members=membership,extra_inputs=extras.bindings()))
+        return epoch.proven_derivation(key,
+            lambda:_reemit_fresh(actual,observation,canonical_arguments),validate)
+    except BaseException:
+        if epoch is not None:epoch._failed=True
+        raise
+
+
+def _reemit_fresh(checked, observations, arguments):
+    """Prove artifacts equal this exact SDK's reviewed direct-operation emitter."""
+    from . import emitter
+    manifest=project._module_manifest(checked['files']['module_manifest'])
+    options=_lowering_options(manifest)
     with tempfile.TemporaryDirectory(prefix='pce-continuation-') as folder:
         output=Path(folder)/'module'
         if 'declared_roots_sha256' in manifest:

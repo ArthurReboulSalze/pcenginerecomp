@@ -51,6 +51,14 @@ runtime formatting service, state fields or checkpoint portability.
 
 ## Audited build evidence for continuation
 
+Continuation's operation-local input epoch also retains successful exact-SDK
+lowering proofs. The first request regenerates and compares the complete module;
+reuse requires fresh raw graph, generated-member and SDK checks, followed by a
+final raw seal. Only the small proof is retained. Package/compiler/dependency,
+checkpoint, journal and permit admission remain independent and repeated. The
+capability ends with the operation; no persistent lowering cache or cross-SDK
+checkpoint compatibility is implied. See [measurement and scope](PERFORMANCE.md#operation-local-lowering-proofs).
+
 The [checkpoint continuation reader](CHECKPOINT_CONTINUATIONS.md) distinguishes
 cache evidence from the recoverable producer's sealed envelope. Recovery
 admission binds its durable metadata, successful attempt, original root and

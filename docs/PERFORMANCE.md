@@ -87,6 +87,60 @@ includes preparation/build work outside the scoped operations and three
 continuation launches. Its native/reference results matched and pending audio
 was preserved. This is measured reuse, not a before/after retail timing claim.
 
+## Operation-local lowering proofs
+
+Continuation previously regenerated both complete modules before and after its
+zero-work probes. A verified input epoch now retains each successful exact-SDK
+lowering proof for that operation. The first request still emits the complete
+translated C++ into temporary storage and compares all listed generated members.
+Later identical requests reread the bound project, source graph and generated
+members, check closed membership and recompute SDK identity before reusing the
+small detached proof. Temporary generated output is discarded.
+
+The proof key binds the descriptor, full admitted file graph, manifest, emission
+options, observations, source arguments and current lowerer SDK path/revision/
+source. Input changes, invalid requests and failed emission poison the epoch;
+successful scope exit checks its raw closure again. Nothing survives the outer
+scope, and standalone lowering still runs the complete regeneration gate.
+Compiler, dependency, package, checkpoint, journal and permit verification are
+not cached by this mechanism. It does not change guest state or make older SDK
+packages portable.
+
+`create_continuation` therefore needs one real emission per distinct package
+instead of two, while each independent launch-preparation operation still
+regenerates both modules. The [authored continuation workflow](../examples/checkpoint-continuation/README.md)
+can record actual emission counts alongside its TCP/checkpoint comparisons.
+The separate `scripts/benchmark_lowering.py` measures authored source/destination
+graphs without a compiler or guest. Its fresh and reused phases share the same
+parsed-project epoch, so their comparison isolates lowering reuse from the
+earlier parsing optimization. AB/BA order, exact proof equality, raw-read counts
+and complete input bindings are recorded; raw-read counts cover the instrumented
+snapshot reader, not all filesystem activity. These measurements do not predict
+retail migration, compilation or gameplay speed.
+
+Fewer emissions do not guarantee a shorter operation. Retaining a reusable proof
+requires additional raw closure checks; those checks can outweigh cheap lowering
+on small graphs. Measure the intended consumer graph rather than extrapolating
+from instruction counts or the number of avoided passes.
+
+Two Windows AB/BA runs used declared NOP graphs. The larger case had 32,768
+source and 65,536 destination identities over a 16 KiB authored image, varying
+an unused MPR page to distinguish source contexts. Both modes retained
+parsed-project reuse. Each phase requested
+two proofs per package; fresh phases performed four complete emissions, while
+reused phases performed two. Proofs and all original inputs matched.
+
+| Declared source / destination identities | Fresh lowering, seconds | Reused proofs, seconds |
+| --- | ---: | ---: |
+| 8,192 / 16,384 | 3.514–3.529 | 3.762–3.996 |
+| 32,768 / 65,536 | 11.360–11.556 | 9.365–9.427 |
+
+The larger case was about 18% faster; the smaller case was about 10% slower
+on average in these observations. Timings include the
+instrumentation and final raw seal; other machine activity was uncontrolled.
+These authored graphs contain no execution hits. They establish neither a
+retail migration speedup nor compilation, native dispatch or hardware accuracy.
+
 ## Authored dispatch workload
 
 Configure with `PCE_BUILD_REFERENCE_PROBE=ON` and build

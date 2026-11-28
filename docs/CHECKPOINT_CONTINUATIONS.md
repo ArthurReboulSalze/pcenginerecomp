@@ -7,9 +7,10 @@ different packages. It does not define portable saves, CPU/device migrations,
 arbitrary native-code replacement or remote producer authentication.
 
 Admission and launch preparation use one scoped verified-input epoch per
-operation. Repeated project checks reuse parsed graphs while rechecking raw
-content, closed membership and SDK identity; compiler, dependency, package,
-checkpoint, journal and permit checks still run. This is not a persistent cache
+operation. Repeated project checks reuse parsed graphs, and repeated exact
+lowering checks reuse their successful proof, while rechecking raw content,
+closed membership and SDK identity. Compiler, dependency, package, checkpoint,
+journal and permit checks still run at their original boundaries. This is not a persistent cache
 or an exemption for historical SDKs. See [performance](PERFORMANCE.md).
 Packages containing a [gameplay adapter](TITLE_ADAPTERS.md) are refused by v1,
 including a compiled adapter selected in pristine mode.

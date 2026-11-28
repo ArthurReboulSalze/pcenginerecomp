@@ -1,5 +1,39 @@
 # Current status — 28 November 2026
 
+## Operation-local lowering proofs
+
+[Continuation admission](CHECKPOINT_CONTINUATIONS.md) now regenerates each exact
+source/destination module once within its operation, reusing the successful
+proof across the second internal check. Raw project/source graphs, generated
+members and SDK identity are checked at reuse and successful closure. Changed
+keys cannot bypass a prior proof's validator; failed scopes retain no capability.
+Compiler, dependency, package, checkpoint, journal and permit audits remain at
+their original boundaries. Standalone lowering stays fresh, and ordinary
+checkpoint restore still requires its exact package.
+
+The [reproducible benchmark](PERFORMANCE.md#operation-local-lowering-proofs)
+halves real emissions in its repeated-check phases. Its 32,768/65,536-identity
+authored graph was about 18% faster; its 8,192/16,384 graph was about 10% slower.
+This measures Python lowering verification, not compilation or guest throughput.
+
+On 138 production files, SHA256
+`274b5a01730e64a079819385bb97e42f4b03fef1b4145346eda67e6a5d262ee3`,
+78 focused tests pass. Two fresh audited recoverable producers also pass the
+authored TCP/checkpoint workflow. Its unchanged 25,579-native prefix retains
+39 pending PCM frames and a 759-frame WAV cursor. Destination native/repeat
+suffixes each execute 329,343 native / zero interpreted instructions with zero
+guards, matching the 329,343-interpreter reference and per-source retirements.
+Complete encoded HOST/CORE agrees under the four-tier-counter policy; only the
+source baseline additionally projects its one expected guard miss. Native repeat
+checkpoints are byte-identical. Admission performs two real emissions; each
+independent destination launch still performs two fresh emissions. Imported
+prefix work remains separate. No retail run, physical audio/GPU, emulator oracle
+or campaign qualification is claimed by this authored controller change.
+
+The full `scripts/check.py` gate also passes: 2,833 Python tests followed by the
+native suites, using dummy video/software rendering and dummy audio. Source
+bytes and all 94 retained executables/four DLLs match before and after the gate.
+
 ## RAM/CD vectors and explicit first-run save seeds
 
 The [known-vector policy](RAM_CD_VECTORS.md) extends the shared stack-values

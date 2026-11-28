@@ -282,8 +282,8 @@ def main(argv=None):
     history_base.add_argument('--baseline-history', type=Path,
                               help='Retained history index; preserves its complete bound graph and selection stages')
     history.add_argument('--capacity', type=int, default=None,
-                         help='Maximum union identities (v1:65536, v2:1048576); extension inherits its baseline capacity')
-    history.add_argument('--history-version', type=int, choices=(1, 2), default=None,
+                         help='Maximum union identities (v1:65536, v2/v3:1048576); extension inherits its baseline capacity')
+    history.add_argument('--history-version', type=int, choices=(1, 2, 3), default=None,
                          help='Explicit history format version; default v1 or inherit retained history')
     prepare = commands.add_parser('prepare-project', help='Prepare an explicit consumer recipe and native module in a new private directory')
     prepare.add_argument('spec', type=Path)
@@ -309,6 +309,10 @@ def main(argv=None):
     feedback.add_argument('recipe',type=Path)
     feedback.add_argument('captures',nargs='+',type=Path)
     feedback.add_argument('--out',required=True,type=Path)
+    feedback.add_argument('--history-version',type=int,choices=(1,2,3),default=2,
+                          help='History format version; explicitly select v3 for more than 256 retained inputs')
+    feedback.add_argument('--capacity',type=int,default=1048576,
+                          help='Maximum union identities (v1:65536, v2/v3:1048576)')
     kit=commands.add_parser('export-port-kit',help='Export a source SDK/setup profile without proprietary inputs')
     kit.add_argument('profile',type=Path);kit.add_argument('--out',required=True,type=Path);kit.add_argument('--toolchain-root',type=Path)
     kit_verify=commands.add_parser('verify-port-kit',help='Verify exact kit closure and Git-free SDK pin')
@@ -585,7 +589,8 @@ def run_command(args):
             print(json.dumps(prepare_project(args.spec, args.out), indent=2))
         elif args.command=='prepare-feedback':
             from .feedback import prepare_feedback
-            result=prepare_feedback(args.recipe,args.captures,args.out)
+            result=prepare_feedback(args.recipe,args.captures,args.out,
+                                    history_version=args.history_version,capacity=args.capacity)
             print(json.dumps(dict(passed=result['passed'],compiled=False,executed=False,history_sha256=result['history_sha256']),indent=2))
         elif args.command in ('export-port-kit','verify-port-kit'):
             from .port_setup import export_kit,verify_kit

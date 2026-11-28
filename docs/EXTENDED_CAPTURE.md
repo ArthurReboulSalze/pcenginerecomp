@@ -73,8 +73,27 @@ it does not infer which overlapping windows represent separate execution.
 
 `compose_history(..., history_version=2, capacity=262144)` and
 `emit_history(...)` are the corresponding Python APIs. `load_history` validates
-both versions and recomputes all catalogue content from raw originals.
+all three history versions and recomputes all catalogue content from raw originals.
 See [history admission](OBSERVATION_HISTORY.md) for graph/tamper rules.
+
+### Retain more than 256 original captures with history v3
+
+Select `--history-version 3` (Python: `history_version=3`) when a discovery
+history needs more than 256 original windows. V3 admits up to 4096 distinct raw
+captures and 4096 selection stages. It keeps every exact original byte and its
+own supported ABI, checkpoint origin, execution policy and counters. It does not
+merge windows into synthetic captures, deduplicate overlapping execution or
+turn historical counts into newly measured work.
+
+```text
+python -m pcerecomp compose-history .local/captures/later.jsonl --baseline-history .local/histories/base/history.json --history-version 3 --out .local/histories/many-windows
+```
+
+V3 promotes admitted v1/v2 histories or profiles, inherits a retained capacity
+unless explicitly changed, and cannot be downgraded. It raises only the original
+input/stage, index and catalogue-line bounds; v2's 128 GiB aggregate raw-byte,
+1,048,576 union and 4,194,304 contribution ceilings remain unchanged. It is a
+history transport version, not a new capture schema or runtime ABI.
 
 For generic preparation, select the new format explicitly:
 
@@ -87,13 +106,13 @@ capacity = 262144
 partition_layout = "stable"
 ```
 
-An admitted v2 history can also retain its version and capacity through preparation
-by omitting both options. Request explicit version 2 when setting a capacity
-above 65,536 in a preparation recipe. A new extended capture input requires explicit
-version 2. Every descriptor still uses consumer schema 1 and runtime ABI 29;
+An admitted v2/v3 history can also retain its version and capacity through preparation
+by omitting both options. Request explicit version 2 or 3 when setting a capacity
+above 65,536 in a preparation recipe, and version 3 for more than 256 originals.
+A new extended capture input requires explicit version 2 or 3. Every descriptor still uses consumer schema 1 and runtime ABI 29;
 complete graph bindings and source pins are required.
 
-Managed builds permit checked v1-to-v2 promotion and nondecreasing v2 capacity,
+Managed builds permit checked version promotion and nondecreasing capacity,
 while retaining previous raw hashes, normalized stage prefix and policy. They
 archive complete original graphs. Shrinking, dropping inputs, altering prior
 selection or downgrading refuses before compiler/mutation. Unchanged generated
@@ -172,17 +191,17 @@ code-free metadata; do not treat them as encoded raw captures.
 
 ## Combined limits and qualification
 
-| Bound | Legacy capture/history v1 | Extended capture/history v2 |
-| --- | --- | --- |
-| Capture capacity | 65,536 | 1,048,576 |
-| Original raw file | 64 MiB | 512 MiB |
-| Distinct history originals | 256 | 256 |
-| Aggregate history raw transport | 16 GiB | 128 GiB |
-| History union capacity | 65,536 | 1,048,576 |
-| Selected history contributions | 262,144 | 4,194,304 |
-| History index | 1 MiB | 1 MiB |
-| Catalogue shard | 4 MiB /4096 identities | 4 MiB /4096 identities |
-| Catalogue line | 64 KiB | 64 KiB |
+| Bound | Legacy capture/history v1 | Extended capture/history v2 | History v3 |
+| --- | --- | --- | --- |
+| Capture capacity | 65,536 | 1,048,576 | Unchanged capture formats |
+| Original raw file | 64 MiB | 512 MiB | 512 MiB |
+| Distinct history originals / stages | 256 / 256 | 256 / 256 | 4096 / 4096 |
+| Aggregate history raw transport | 16 GiB | 128 GiB | 128 GiB |
+| History union capacity | 65,536 | 1,048,576 | 1,048,576 |
+| Selected history contributions | 262,144 | 4,194,304 | 4,194,304 |
+| History index | 1 MiB | 1 MiB | 8 MiB |
+| Catalogue shard | 4 MiB /4096 identities | 4 MiB /4096 identities | 4 MiB /4096 identities |
+| Catalogue line | 64 KiB | 64 KiB | 1 MiB |
 
 All limits apply together. This is not constant-memory admission, unlimited
 storage or a guarantee that every million-site module fits independent module

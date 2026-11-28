@@ -28,9 +28,11 @@ def require(ok,message):
 @contextmanager
 def lowering_counters():
     """Single-threaded observation wrappers; every wrapped call runs unchanged."""
-    from pcerecomp import emitter, snapshots
+    from pcerecomp import emitter, history, snapshots
     counts=dict(actual_emitter_calls=0,emitter_entrypoints={},snapshot_raw_reads=0,
-        snapshot_raw_bytes=0,snapshot_revalidate_calls=0,snapshot_revalidated_paths=0)
+        snapshot_raw_bytes=0,snapshot_revalidate_calls=0,snapshot_revalidated_paths=0,
+        history_raw_reads=0,history_raw_bytes=0,history_revalidate_calls=0,
+        history_revalidated_paths=0)
     originals=[]
     def install(owner,name,wrapper):
         originals.append((owner,name,getattr(owner,name)));setattr(owner,name,wrapper)
@@ -58,6 +60,21 @@ def lowering_counters():
             counts['snapshot_revalidated_paths']+=len(store.bindings())
             return result
         install(snapshots.SnapshotStore,'revalidate',revalidate)
+        original_history_read=history._read
+        @wraps(original_history_read)
+        def history_read(*args,**kwargs):
+            result=original_history_read(*args,**kwargs)
+            counts['history_raw_reads']+=1;counts['history_raw_bytes']+=result[1].size_bytes
+            return result
+        install(history,'_read',history_read)
+        original_history_revalidate=history.AdmittedHistory.revalidate
+        @wraps(original_history_revalidate)
+        def history_revalidate(admitted):
+            counts['history_revalidate_calls']+=1
+            result=original_history_revalidate(admitted)
+            counts['history_revalidated_paths']+=len(admitted.artifact_bindings)
+            return result
+        install(history.AdmittedHistory,'revalidate',history_revalidate)
         yield counts
     finally:
         for owner,name,original in reversed(originals):setattr(owner,name,original)
@@ -116,13 +133,15 @@ def benchmark_lowering(fixtures,output,*,fresh_gate):
             require(current_epoch() is None,'Benchmark capability escaped its operation')
             actual=counters['actual_emitter_calls'];wanted=2 if scoped and mode=='scoped' else 4
             require(actual==wanted,'Unexpected number of real emitter invocations')
-            require(counters['snapshot_raw_reads']>0 and counters['snapshot_revalidate_calls']>0,'Raw input checks were not observed')
+            require(counters['snapshot_raw_reads']+counters['history_raw_reads']>0
+                    and counters['snapshot_revalidate_calls']+counters['history_revalidate_calls']>0,
+                    'Raw input checks were not observed')
             record['phases'].append(dict(label=label,mode=mode,shared_project_epoch=scoped,elapsed_ns=time.perf_counter_ns()-phase_start,
                 lowering_requests=len(requests),actual_emitter_calls=actual,reused_lowering_requests=len(requests)-actual,
                 metrics=counters,requests=requests))
         record['bindings_after']=_lowering_bindings(fixtures);record['tool_after']=project.source_identity(ROOT)
         require(record['bindings_before']==record['bindings_after'] and record['tool_before']==record['tool_after'],'Benchmark inputs changed')
-        record.update(passed=True,metrics_scope='Snapshot counters cover the actual SnapshotStore readers/revalidations, not all filesystem I/O. Observation wrappers always call the original functions; timings include their overhead.',
+        record.update(passed=True,metrics_scope='Separate snapshot and history counters cover their actual readers/revalidations, not all filesystem I/O. A raw read can be observed by both channels if their implementations delegate. Observation wrappers always call the original functions; timings include their overhead.',
             timing_scope='Sequential AB/BA observations for these exact authored graphs; no general speedup, consumer build-time or gameplay throughput claim')
     except BaseException as error:
         record['error']=dict(type=type(error).__name__,message=str(error));raise
@@ -132,7 +151,7 @@ def benchmark_lowering(fixtures,output,*,fresh_gate):
     return record
 
 
-def qualify(output,toolchain_root,*,source_producer='cache',destination_producer='cache',lowering_benchmark=False):
+def qualify(output,toolchain_root,*,source_producer='cache',destination_producer='cache',lowering_benchmark=False,history_inputs=0):
     require(type(lowering_benchmark) is bool,'Lowering benchmark selection must be boolean')
     require(source_producer in ('cache','recovery') and destination_producer in ('cache','recovery'),
             'Unsupported build producer')
@@ -145,7 +164,11 @@ def qualify(output,toolchain_root,*,source_producer='cache',destination_producer
         scope='Authored same-SDK additive-module checkpoint continuation; no retail, hardware or campaign claim')
     started=time.monotonic()
     try:
-        fixtures=fixture.prepare_fixture(output/'inputs')
+        fixtures=fixture.prepare_fixture(output/'inputs',history_inputs=history_inputs)
+        if history_inputs:
+            report['history_fixture']=dict(schema=3,source_originals=history_inputs,
+                destination_originals=history_inputs+1,input_execution_evidence=False,
+                scope='Authored capture-format models; their historical counts are synthetic input data, separate from actual TCP retirements')
         bundle=Path(toolchain_root).resolve(strict=True);cache=output/'cache';cache.mkdir()
         for name,row in fixtures.items():
             row['build']=output/(name+'-build')
@@ -271,6 +294,7 @@ if __name__=='__main__':
     parser.add_argument('--source-producer',choices=('cache','recovery'),default='cache')
     parser.add_argument('--destination-producer',choices=('cache','recovery'),default='cache')
     parser.add_argument('--benchmark-lowering',action='store_true',help='Read-only controlled AB/BA lowering benchmark and operation-local emitter/recheck metrics')
+    parser.add_argument('--history-inputs',type=int,default=0,help='Zero keeps declared fixture; 257..4095 selects authored model originals in history v3')
     args=parser.parse_args();result=qualify(args.out,args.toolchain_root,
-        source_producer=args.source_producer,destination_producer=args.destination_producer,lowering_benchmark=args.benchmark_lowering)
+        source_producer=args.source_producer,destination_producer=args.destination_producer,lowering_benchmark=args.benchmark_lowering,history_inputs=args.history_inputs)
     print(json.dumps(dict(passed=result['passed'],elapsed_seconds=result['elapsed_seconds']),indent=2))

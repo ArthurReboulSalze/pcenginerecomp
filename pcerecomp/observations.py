@@ -98,7 +98,8 @@ def _embedded_sources(inputs, *, canonical=False):
 
 def _derive_raw_observations(inputs, capacity, stages, read_raw, *, max_total_bytes,
                              union_limit=None, contribution_limit=None,
-                             max_capture_bytes=None, capture_decoder=None):
+                             max_capture_bytes=None, capture_decoder=None,
+                             input_limit=None, stage_limit=None):
     """Rebuild selected facts from one hash-verified original at a time.
 
     Both legacy embedded profiles and external histories use this algorithm.
@@ -111,10 +112,15 @@ def _derive_raw_observations(inputs, capacity, stages, read_raw, *, max_total_by
     union_limit = MAX_OBSERVATIONS if union_limit is None else union_limit
     contribution_limit = MAX_CONTRIBUTIONS if contribution_limit is None else contribution_limit
     max_capture_bytes = MAX_CAPTURE_BYTES if max_capture_bytes is None else max_capture_bytes
+    input_limit = MAX_INPUTS if input_limit is None else input_limit
+    stage_limit = MAX_INPUTS if stage_limit is None else stage_limit
+    integer(input_limit, U64, 'original input count limit', 1)
+    integer(stage_limit, U64, 'selection stage count limit', 1)
     integer(capacity, union_limit, 'profile capacity', 1)
-    if not isinstance(inputs, list) or not 1 <= len(inputs) <= MAX_INPUTS:
-        raise ValueError(f'Profile requires one to {MAX_INPUTS} distinct inputs')
+    if not isinstance(inputs, list) or not 1 <= len(inputs) <= input_limit:
+        raise ValueError(f'Profile requires one to {input_limit} distinct inputs')
     sources = {}
+    declared_bytes = 0
     for source in inputs:
         if not isinstance(source, dict) or set(source) != {'sha256', 'size_bytes'}:
             raise ValueError('Invalid original capture reference fields')
@@ -123,12 +129,15 @@ def _derive_raw_observations(inputs, capacity, stages, read_raw, *, max_total_by
         if digest in sources:
             raise ValueError('Duplicate observation input SHA256')
         sources[digest] = source
+        declared_bytes += source['size_bytes']
+        if declared_bytes > max_total_bytes:
+            raise ValueError('Total original capture bytes exceed profile limit')
     if stages is None:
         stages = [list(sources)]
     else:
         if list(sources) != sorted(sources):
             raise ValueError('Profile input provenance must be in canonical SHA256 order')
-        if not isinstance(stages, list) or not 1 <= len(stages) <= MAX_INPUTS:
+        if not isinstance(stages, list) or not 1 <= len(stages) <= stage_limit:
             raise ValueError('Additive selection requires nonempty bounded stages')
         used = set()
         for stage in stages:

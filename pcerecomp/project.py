@@ -128,7 +128,7 @@ def _module_artifacts(files, manifest):
         return
     base = files["module_manifest"].parent
     seen, units = set(), []
-    maximum_units = 1048577 if (manifest.get('observation_history_schema') == 2
+    maximum_units = 1048577 if (manifest.get('observation_history_schema') in (2, 3)
                                or manifest.get('capture_schema') == 2
                                or 'declared_roots_sha256' in manifest) else 65537
     for field, suffix, minimum, maximum, prefix in (
@@ -611,7 +611,7 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
     if (not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1
             or type(manifest.get("runtime_abi")) is not int or manifest["runtime_abi"] != ABI):
         raise ValueError("Module schema/runtime ABI mismatch")
-    maximum_sites = (1048576 if manifest.get('observation_history_schema') == 2
+    maximum_sites = (1048576 if manifest.get('observation_history_schema') in (2, 3)
                      or manifest.get('capture_schema') == 2 or 'declared_roots_sha256' in manifest else 1000000)
     _integer(manifest.get("native_instructions_emitted"), 1, maximum_sites, "native_instructions_emitted")
     if ('observation_history_sha256' in manifest) != ('observation_history' in module):

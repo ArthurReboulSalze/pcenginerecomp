@@ -130,8 +130,8 @@ def _recipe(path):
         if 'history_path' not in module and {'capacity','history_version'} & module.keys():
             raise ValueError('Declared capacity/history_version require an optional history_path')
     if 'history_version' in module:
-        project._integer(module['history_version'], 1, 2, 'history_version')
-    maximum_capacity = 1048576 if module.get('history_version') == 2 else 65536
+        project._integer(module['history_version'], 1, 3, 'history_version')
+    maximum_capacity = 1048576 if module.get('history_version') in (2, 3) else 65536
     project._integer(module.get('capacity', 65536), 1, maximum_capacity, 'capacity')
     project._integer(module.get('partition_size', 256), 1, 4096, 'partition_size')
     project._choice(module.get('partition_layout', 'stable'), ('balanced', 'stable', 'shared'), 'partition_layout')
@@ -247,8 +247,8 @@ def prepare_project(spec_path, output):
             raise ValueError('Declared roots source contract disagrees with explicit boot')
     elif kind == 'capture':
         original_capture, source_sha = load_capture(source)
-        if original_capture['schema'] == 2 and spec['module'].get('history_version') != 2:
-            raise ValueError('Extended capture preparation requires explicit history_version = 2')
+        if original_capture['schema'] == 2 and spec['module'].get('history_version') not in (2, 3):
+            raise ValueError('Extended capture preparation requires explicit history_version = 2 or 3')
         del original_capture  # The authenticated history admission rereads the original bytes.
     elif kind == 'profile':
         _, source_sha = load_observation_profile(source)
@@ -257,7 +257,8 @@ def prepare_project(spec_path, output):
         source = original_history.index_path
         source_sha = original_history.index_sha256
     if original_history is not None:
-        if original_history.index['schema'] == 2 and spec['module'].get('history_version') == 1:
+        requested_version = spec['module'].get('history_version')
+        if requested_version is not None and requested_version < original_history.index['schema']:
             raise ValueError('Preparation cannot downgrade observation history version')
         if output.resolve().is_relative_to(original_history.index_path.parent.resolve()):
             raise ValueError('Preparation output cannot modify its original history graph')

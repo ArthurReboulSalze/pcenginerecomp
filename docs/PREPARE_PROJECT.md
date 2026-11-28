@@ -19,8 +19,9 @@ and `executed = false`. Native instruction sites emitted are not native work
 executed. Build and runtime qualification are separate steps.
 
 For extended captures or an observed-history catalogue above 65,536 identities, select
-`module.history_version = 2` and the explicit desired capacity. An existing v2
-history can inherit its version/capacity when omitted. See
+`module.history_version = 2` or `3` and the explicit desired capacity. Select
+version 3 to retain more than 256 original captures (up to 4096 originals/stages).
+An existing v2/v3 history can inherit its version/capacity when omitted. See
 [larger-catalogue preparation and promotion](EXTENDED_CAPTURE.md).
 Declaration and combined-union limits are separate. Pure declarations accept
 no history version/capacity options.
@@ -141,8 +142,11 @@ A history import preserves the full admitted graph and stages. No new execution
 is claimed and historical ABIs are not relabelled.
 
 For observation inputs, `capacity` is optional. Legacy history v1 accepts
-1 through 65,536 identities; opt-in v2 supports up to 1,048,576 under its separate
-count/byte bounds. Omit it to inherit a retained profile/history capacity;
+1 through 65,536 identities; opt-in v2/v3 support up to 1,048,576 under their separate
+count/byte bounds. V3 preserves exact raw originals, mixed per-input provenance
+and selection stages; it does not compact captures or add execution evidence.
+Its 4096-original limit leaves v2's union/contribution/128 GiB raw ceiling unchanged.
+Omit capacity to inherit a retained profile/history capacity;
 legacy raw captures use 65,536. Smaller capacity refuses an oversized observed
 union rather than dropping identities. Declaration and combined-union bounds
 remain separate; see [declared roots](DECLARED_ROOTS.md).

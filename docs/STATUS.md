@@ -1,5 +1,53 @@
 # Current status — 28 November 2026
 
+## Histories beyond 256 captures
+
+Opt-in observation history version 3 retains up to 4,096 original captures and
+4,096 selection stages. Every original remains byte-for-byte hash-bound with
+its own ABI, checkpoint origin, source identities and historical counts; earlier
+selection stages and zero-novelty inputs survive extension. There is no synthetic
+aggregate capture or silent pruning. Version promotion is explicit; retained v3
+histories can inherit their version, and all downgrades refuse.
+
+The index and catalogue-line bounds are 8 MiB and 1 MiB. The latter accommodates
+many stage-zero contributions to one identity. The v2 limits of 1,048,576 union
+identities, 4,194,304 contributions and 128 GiB aggregate original bytes remain
+unchanged. Legacy histories and inline profiles retain their original limits.
+CLI composition, project preparation, feedback, emission and native-catalogue
+admission use the versioned bounds. Runtime ABI 29 is unchanged.
+
+Authored tests cover 257 mixed-ABI originals, the actual 4,096-input and
+4,096-stage boundaries, overflow rejection, raw/shard/index tampering, unchanged
+legacy serialized goldens and prepared-module integration. The
+[TCP/checkpoint example](../examples/checkpoint-continuation/README.md) can prepare
+257 source originals and an additive 258-original destination. Those historical
+model counts are synthetic input data; fresh guest retirements are measured
+separately. The benchmark now observes both actual snapshot and history readers
+and revalidations, including standalone history validation.
+
+Two fresh authored recovery producers pass the v3 TCP/checkpoint continuation
+workflow on 138 production files, SHA256
+`c3a683f552029f233d9dfb4a79d674ee6cc866a797443aaa361cdc95c3e526a9`.
+The imported prefix is 25,579 native / zero interpreted instructions. Each
+destination native/repeat suffix retires 329,343 native / zero interpreted
+instructions with zero guards, matching the 329,343-instruction reference under
+the four execution-tier-counter policy. Native repeat checkpoints are
+byte-identical; full RAM, RGB, PCM and source-retirement comparisons pass.
+The source suffix retains its expected one interpreted instruction/guard miss.
+The 39 pending PCM frames and 759-frame source WAV cursor survive import;
+imported work is excluded from fresh counts. All 1,354 retained proof files were
+byte-verified in a lossless archive with hash-bound shared original objects,
+then the temporary compiler scope was retired. This is authored same-SDK proof,
+not retail-game, physical audio/GPU or cross-SDK checkpoint qualification.
+
+The full `scripts/check.py` gate passes 2,858 Python tests and the native suites
+with dummy video/software rendering and dummy audio. Bound source files,
+94 executables and four DLLs remain unchanged across the gate; compressed logs
+match their original stream digests. An independent archive review verifies all
+retained file hashes, native/repeat checkpoint identity, imported/fresh accounting
+and complete HOST/CORE parity under the stated policy. Ys III's active run and
+consumer packages were untouched.
+
 ## Lower fixed SDK-check overhead
 
 SDK fingerprinting now obtains the Git root and HEAD in one process, computes

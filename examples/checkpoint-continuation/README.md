@@ -42,6 +42,26 @@ same 329,343 operations through the interpreter.
 
 See [supported continuation contracts](../../docs/CHECKPOINT_CONTINUATIONS.md).
 
+## Exercise more than 256 retained originals
+
+```powershell
+python examples/checkpoint-continuation/workflow.py --toolchain-root PATH_TO_BUNDLE --history-inputs 257 --out .local/continuation-history-v3
+```
+
+`--history-inputs N` accepts 257 through 4095; omitted/zero keeps the original
+declared fixture. The source package retains N authored capture-format model
+originals in history schema 3; the destination retains N+1 after adding its late
+identity. Distinct producer-capacity fields give the model originals distinct
+byte identities. Their counts are synthetic input data, explicitly marked
+`input_execution_evidence=false`, and are separate from measured TCP work.
+
+The workflow checks exact original bytes and selection-stage inheritance through
+preparation, producer builds, continuation admission and native/reference
+checkpoint suffixes. Running the command is required to establish its results;
+the presence of a model history alone establishes no guest execution. Each run
+needs new output and the exact same SDK/media/package bindings as the ordinary
+example. History v3 changes transport limits, not checkpoint encoding or ABI.
+
 ## Measure operation-local lowering reuse
 
 Add `--benchmark-lowering` to an invocation above to record real emitter and
@@ -91,7 +111,8 @@ Logical PCs and source offsets repeat within that image, while every complete
 PC/MPR/source identity is distinct. These are authenticated static byte
 witnesses, not additional code bytes or executed paths.
 
-Snapshot counters cover the actual snapshot readers and content revalidations,
-not all filesystem I/O. The observation wrappers always run the original
+Snapshot and history counters separately cover their actual readers and content
+revalidations, not all filesystem I/O. History revalidation can delegate to snapshot
+validation, so the channels may overlap. The wrappers always run the original
 functions; timing includes their overhead. Results apply to the exact authored
 graphs and options, not general build-time or gameplay throughput guarantees.

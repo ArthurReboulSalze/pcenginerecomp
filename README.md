@@ -76,6 +76,12 @@ proof after fresh input checks. The [lowering benchmark](docs/PERFORMANCE.md#ope
 measures this separately from compilation and gameplay. SDK identity checks now
 avoid duplicate Git work while still hashing every relevant source byte.
 
+[Large observation histories](docs/OBSERVATION_HISTORY.md#histories-beyond-256-captures)
+can retain up to **4,096 original captures** with opt-in history version 3.
+Extensions preserve each original file, source identity, selection stage and
+historical counts. Existing profiles and history versions keep their original
+limits; increasing coverage does not require discarding earlier provenance.
+
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The
 [authored example](examples/title-adapter/README.md) demonstrates independent

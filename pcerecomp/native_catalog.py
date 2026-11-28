@@ -223,7 +223,7 @@ def _artifacts(files, manifest_path, manifest):
     base = Path(manifest_path).resolve().parent
     seen, result, total = set(), {}, 0
     maximum_units = 1048577 if ('declared_roots_sha256' in manifest
-                               or manifest.get('observation_history_schema') == 2
+                               or manifest.get('observation_history_schema') in (2, 3)
                                or manifest.get('capture_schema') == 2) else 65537
     for field, suffix, low, high in (('translation_units', '.cpp', 1, maximum_units),
                                     ('generated_headers', '.hpp', 0, 256)):
@@ -415,8 +415,8 @@ def load_native_catalog(manifest_path, observations_path, *, image_path=None,
     maximum = ((MAX_EXTENDED_CAPTURE_BYTES if manifest.get('capture_schema') == 2 else MAX_CAPTURE_BYTES)
                if capture_input else MAX_PROFILE_BYTES)
     if history_input:
-        from .history import MAX_INDEX_BYTES
-        maximum = MAX_INDEX_BYTES
+        from .history import history_limits
+        maximum = history_limits(manifest.get('observation_history_schema'))['max_index_bytes']
     raw, input_binding = files.read(observations_path, maximum,
                                     expected=_digest(manifest[field], 'Observation input'))
     value = parse_capture_bytes(raw) if capture_input else _json(raw)

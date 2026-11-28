@@ -1,13 +1,15 @@
 # Content-addressed observation histories
 
-For the explicit larger-catalogue path, see [extended captures and history v2](EXTENDED_CAPTURE.md).
-The legacy limits below remain unchanged; the new profile/version is opt-in.
+For larger catalogues and more retained originals, see
+[extended captures and history v2/v3](EXTENDED_CAPTURE.md).
+The legacy defaults remain unchanged; larger formats require explicit selection.
 
 An observation history is a private, portable directory containing exact original
 capture files and a derived instruction catalogue. It provides a scalable
 transport for the same staged contribution policy as [observation
 profiles](OBSERVATION_PROFILES.md), without base64-embedding every original in
-one JSON document. The format is `pce-observation-history-1`, schema **1**.
+one JSON document. The default format is `pce-observation-history-1`, schema **1**;
+versions 2 and 3 are explicit larger transports described below.
 
 This is an offline catalogue. Composition and emission do not execute a guest,
 convert checkpoints, certify a runtime migration or establish native execution.
@@ -52,10 +54,26 @@ exclusive baseline kinds. An invocation needs at least one original input or a
 retained baseline. Retained profiles keep their existing admission limits; this
 does not reinterpret an oversized or invalid profile as valid history.
 
-`--capacity N` bounds the union to 1 through 65,536 instruction identities. If
+For history v1, `--capacity N` bounds the union to 1 through 65,536 instruction identities. If
 omitted, a retained profile/history supplies its capacity; a fresh/raw baseline
 uses 65,536. Reducing capacity cannot prune existing identities: it refuses when
 the complete union does not fit. There is no history dry-run option.
+
+## Histories beyond 256 captures
+
+Explicit `--history-version 2` raises the union ceiling to 1,048,576 identities
+but retains the 256-original limit. Select `--history-version 3` to retain up to
+4096 distinct original captures and 4096 selection stages. For example:
+
+```text
+python -m pcerecomp compose-history .local/capture/new.json --baseline-history .local/history/base/history.json --history-version 3 --out .local/history/v3
+```
+
+A fresh v2/v3 history defaults to union capacity 1,048,576. A retained baseline
+still supplies its capacity unless overridden; version promotion alone does not
+enlarge it. An omitted version inherits a retained history's version, otherwise
+selects v1. Any explicit downgrade refuses. V3 preserves exact originals rather
+than compacting captures or relabelling their provenance.
 
 `emit-history` accepts the same options as [capture
 emission](CODE_CAPTURE.md): repeatable `--exclude-range ADDRESS:LENGTH`,
@@ -140,19 +158,24 @@ hard-linked or nonregular graph files refuse. Index/raw/shard encodings and
 canonical derived content are checked. Original captures must be UTF-8 without
 a BOM or literal NUL; changing original whitespace changes their content SHA.
 
-| Bound | History format 1 |
-| --- | --- |
-| Distinct original captures | 256 |
-| Original path arguments per composition | 256, including explicit baseline arguments |
-| Each original capture | 64 MiB |
-| Aggregate raw transport | At most 256 × 64 MiB, or 16 GiB |
-| Union identities | Declared capacity, maximum 65,536 |
-| Selected contribution rows | 262,144 |
-| Index | 1 MiB |
-| Each catalogue shard | 4 MiB and at most 4096 identities |
-| Each catalogue line | 64 KiB |
+| Bound | History v1 | History v2 | History v3 |
+| --- | --- | --- | --- |
+| Distinct original captures / selection stages | 256 / 256 | 256 / 256 | 4096 / 4096 |
+| Original path arguments per composition | 256 | 256 | 4096 |
+| Each original capture | 64 MiB | 512 MiB | 512 MiB |
+| Aggregate raw transport | 16 GiB | 128 GiB | 128 GiB |
+| Union identities | At most 65,536 | At most 1,048,576 | At most 1,048,576 |
+| Selected contribution rows | 262,144 | 4,194,304 | 4,194,304 |
+| Index | 1 MiB | 1 MiB | 8 MiB |
+| Each catalogue shard | 4 MiB / 4096 identities | 4 MiB / 4096 identities | 4 MiB / 4096 identities |
+| Each catalogue line | 64 KiB | 64 KiB | 1 MiB |
 
-All bounds apply; the 16 GiB transport ceiling does not promise that every
+Path-argument limits include explicit baseline arguments and the selected
+baseline profile/history argument. V3's larger line bound accommodates many
+stage-zero contributions to one complete identity. It does not raise the capture
+record bound or v2's aggregate raw-byte, union or contribution ceilings.
+
+All bounds apply; each version's transport ceiling does not promise that every
 combination within it fits identity or contribution limits, or that admission
 uses constant memory. Captures and inline profiles retain their existing limits,
 including the profile's 64 MiB aggregate original-byte and 128 MiB serialized
@@ -186,7 +209,7 @@ manifest = emit_history(
 ```
 
 `compose_history(input_paths, output, *, baseline_inputs=(),
-baseline_profile=None, baseline_history=None, capacity=None)` returns an
+baseline_profile=None, baseline_history=None, capacity=None, history_version=None)` returns an
 `AdmittedHistory`. `load_history(path)` accepts the `history.json` path or its
 directory and returns the same admitted type. `emit_history(history_path,
 output, exclude_ranges=(), partition_size=256, single_unit=False,
@@ -202,8 +225,8 @@ graph membership; changed artifacts raise `ValueError`.
 Emission admits the history once, uses the shared operation emitter, rechecks
 the complete graph before publishing `module.json`, and rechecks at completion.
 The manifest has `observation_history_sha256`,
-`observation_history_format = "pce-observation-history-1"`,
-`observation_history_schema = 1`, original `observation_inputs`, and the
+`observation_history_format` and `observation_history_schema` matching the
+admitted version, original `observation_inputs`, and the
 accounting above. Capture, inline-profile and history source provenance are
 mutually exclusive; no synthetic `code_capture_sha256` or profile hash is added.
 

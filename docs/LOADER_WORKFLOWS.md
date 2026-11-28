@@ -105,6 +105,24 @@ and `executed=false`; build it through the ordinary consumer interface and then
 qualify the actual native executable. Selecting a capture is not evidence that
 all code in the resulting module has run.
 
+Feedback defaults remain history version 2 and union capacity 1,048,576. Select
+version 3 explicitly when the retained graph plus additions needs more than 256
+distinct original captures:
+
+```sh
+python -m pcerecomp prepare-feedback prepare.toml .local/captures/new.jsonl --history-version 3 --capacity 1048576 --out .local/feedback-v3
+```
+
+The Python API is `prepare_feedback(recipe, captures, output, *,
+history_version=2, capacity=1048576)`. CLI `--capacity` forwards that union bound;
+it is separate from the original-file count. V3 retains up to 4096 originals and
+stages with exact bytes, original ABI/origin/policy and historical counters.
+Zero-novelty originals still remain in the graph. It does not raise v2's union,
+contribution or 128 GiB aggregate raw-byte limits. Explicit downgrades refuse, so
+extending a retained v3 graph through feedback requires `--history-version 3`.
+For explicit v1 feedback, select a capacity at most 65,536. See
+[all history bounds](OBSERVATION_HISTORY.md).
+
 ## Share handling of known immediate variants
 
 Consumer recipes can set `operand_sharing = true` in `[module]`; emission commands

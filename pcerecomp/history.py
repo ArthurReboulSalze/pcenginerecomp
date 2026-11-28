@@ -23,16 +23,24 @@ FORMAT = 'pce-observation-history-1'
 SCHEMA = 1
 FORMAT_V2 = 'pce-observation-history-2'
 SCHEMA_V2 = 2
+FORMAT_V3 = 'pce-observation-history-3'
+SCHEMA_V3 = 3
+MAX_INPUTS_V3 = 4096
+MAX_STAGES_V3 = 4096
 MAX_OBSERVATIONS_V2 = 1048576
 MAX_CONTRIBUTIONS_V2 = 4194304
 MAX_CAPTURE_BYTES_V2 = 512 * 1024 * 1024
 MAX_INDEX_BYTES = 1024 * 1024
+MAX_INDEX_BYTES_V3 = 8 * 1024 * 1024
 MAX_SHARD_BYTES = 4 * 1024 * 1024
 MAX_SHARD_IDENTITIES = 4096
 MAX_LINE_BYTES = 64 * 1024
+MAX_LINE_BYTES_V3 = 1024 * 1024
 # A transport graph bound, not an increase to any legacy profile/capture bound.
 MAX_RAW_BYTES = MAX_INPUTS * MAX_CAPTURE_BYTES
 MAX_RAW_BYTES_V2 = MAX_INPUTS * MAX_CAPTURE_BYTES_V2
+# Many smaller originals, not a 16-fold increase in aggregate raw transport.
+MAX_RAW_BYTES_V3 = MAX_RAW_BYTES_V2
 INDEX_NAME = 'history.json'
 _INDEX_FIELDS = {'format', 'schema', 'execution_evidence', 'capacity', 'inputs',
     'selection_stages', 'selection_policy', 'historical_totals',
@@ -41,23 +49,32 @@ _INDEX_FIELDS = {'format', 'schema', 'execution_evidence', 'capacity', 'inputs',
 
 def history_limits(version):
     """Explicit versioned transport/identity bounds; legacy constants stay fixed."""
-    integer(version, 2, 'history version', 1)
+    integer(version, 3, 'history version', 1)
+    limits = dict(input_limit=MAX_INPUTS, stage_limit=MAX_INPUTS,
+                  max_index_bytes=MAX_INDEX_BYTES, max_line_bytes=MAX_LINE_BYTES)
     if version == 1:
-        return dict(format=FORMAT, schema=SCHEMA, union_limit=MAX_OBSERVATIONS,
+        return limits | dict(format=FORMAT, schema=SCHEMA, union_limit=MAX_OBSERVATIONS,
                     contribution_limit=MAX_CONTRIBUTIONS, max_capture_bytes=MAX_CAPTURE_BYTES,
                     max_total_bytes=MAX_RAW_BYTES)
-    return dict(format=FORMAT_V2, schema=SCHEMA_V2, union_limit=MAX_OBSERVATIONS_V2,
-                contribution_limit=MAX_CONTRIBUTIONS_V2, max_capture_bytes=MAX_CAPTURE_BYTES_V2,
-                max_total_bytes=MAX_RAW_BYTES_V2)
+    limits.update(format=FORMAT_V2, schema=SCHEMA_V2, union_limit=MAX_OBSERVATIONS_V2,
+                  contribution_limit=MAX_CONTRIBUTIONS_V2, max_capture_bytes=MAX_CAPTURE_BYTES_V2,
+                  max_total_bytes=MAX_RAW_BYTES_V2)
+    if version == 3:
+        limits.update(format=FORMAT_V3, schema=SCHEMA_V3, input_limit=MAX_INPUTS_V3,
+                      stage_limit=MAX_STAGES_V3, max_index_bytes=MAX_INDEX_BYTES_V3,
+                      max_line_bytes=MAX_LINE_BYTES_V3, max_total_bytes=MAX_RAW_BYTES_V3)
+    return limits
 
 
 def _derivation_limits(limits):
-    """Only v2 opts into the framed capture decoder and larger bounds."""
+    """Only versioned external histories enlarge decoding or input transport."""
     options = {key: limits[key] for key in ('union_limit', 'contribution_limit',
                                           'max_capture_bytes', 'max_total_bytes')}
-    if limits['schema'] == SCHEMA_V2:
+    if limits['schema'] in (SCHEMA_V2, SCHEMA_V3):
         from .capture import parse_capture_bytes
         options['capture_decoder'] = lambda raw: parse_capture_bytes(raw, validate=False)
+    if limits['schema'] == SCHEMA_V3:
+        options.update(input_limit=limits['input_limit'], stage_limit=limits['stage_limit'])
     return options
 
 
@@ -157,7 +174,7 @@ def _reference(value, *, shard=False, max_capture_bytes=MAX_CAPTURE_BYTES):
 def _index(value):
     if not isinstance(value, dict) or set(value) != _INDEX_FIELDS:
         raise ValueError('Invalid observation history index fields')
-    if type(value['schema']) is not int or value['schema'] not in (SCHEMA, SCHEMA_V2):
+    if type(value['schema']) is not int or value['schema'] not in (SCHEMA, SCHEMA_V2, SCHEMA_V3):
         raise ValueError('Unsupported observation history format/schema/evidence')
     limits = history_limits(value['schema'])
     if value['format'] != limits['format'] or value['execution_evidence'] is not False:
@@ -165,10 +182,17 @@ def _index(value):
     integer(value['capacity'], limits['union_limit'], 'history capacity', 1)
     if value['selection_policy'] != SELECTION_POLICY:
         raise ValueError('Unsupported observation history selection policy')
-    if not isinstance(value['inputs'], list) or not 1 <= len(value['inputs']) <= MAX_INPUTS:
+    if not isinstance(value['inputs'], list) or not 1 <= len(value['inputs']) <= limits['input_limit']:
         raise ValueError('History requires bounded original inputs')
+    raw_bytes = 0
     for entry in value['inputs']:
         _reference(entry, max_capture_bytes=limits['max_capture_bytes'])
+        raw_bytes += entry['size_bytes']
+        if raw_bytes > limits['max_total_bytes']:
+            raise ValueError('Total original capture bytes exceed profile limit')
+    if (not isinstance(value['selection_stages'], list)
+            or not 1 <= len(value['selection_stages']) <= limits['stage_limit']):
+        raise ValueError('Additive selection requires nonempty bounded stages')
     digests = [entry['sha256'] for entry in value['inputs']]
     if digests != sorted(set(digests)):
         raise ValueError('History original inputs require canonical distinct SHA256 order')
@@ -264,24 +288,33 @@ class AdmittedHistory:
         _closed_graph(self.index_path.parent, [entry.relative for entry in self._bindings])
 
 
-def load_history(path):
-    """Admit a closed portable history, recomputing every catalogue fact."""
+def _read_index(path):
     path = _path(path)
     if path.is_dir() and not path.is_symlink():
         path = path / INDEX_NAME
     if path.name != INDEX_NAME:
         raise ValueError('Observation history index must be named history.json')
-    root = path.parent
-    raw, binding = _read(path, MAX_INDEX_BYTES, relative=INDEX_NAME)
+    raw, binding = _read(path, MAX_INDEX_BYTES_V3, relative=INDEX_NAME)
     try:
         text = raw.decode('utf-8')
     except UnicodeError as error:
         raise ValueError('History index requires UTF-8') from error
     index = _json(text)
+    if type(index) is dict and type(index.get('schema')) is int and index['schema'] in (SCHEMA, SCHEMA_V2, SCHEMA_V3):
+        limits = history_limits(index['schema'])
+        if len(raw) > limits['max_index_bytes']:
+            raise ValueError('History index exceeds its version byte bound')
     _index(index)
     limits = history_limits(index['schema'])
     if raw != _canonical(index) + b'\n':
         raise ValueError('History index requires canonical compact JSON and LF')
+    return path, index, binding, limits
+
+
+def load_history(path):
+    """Admit a closed portable history, recomputing every catalogue fact."""
+    path, index, binding, limits = _read_index(path)
+    root = path.parent
     bindings = [binding]
     expected = [INDEX_NAME]
     for entry in index['inputs']:
@@ -320,7 +353,7 @@ def load_history(path):
         if len(lines) != entry['identity_count']:
             raise ValueError('History catalogue shard identity count disagrees')
         for line in lines:
-            if len(line) > MAX_LINE_BYTES or not line.endswith(b'\n'):
+            if len(line) > limits['max_line_bytes'] or not line.endswith(b'\n'):
                 raise ValueError('History catalogue line exceeds bound or lacks LF')
             if offset >= len(rows) or line != _canonical(rows[offset]) + b'\n':
                 raise ValueError('History catalogue rows disagree with original captures')
@@ -334,10 +367,10 @@ def load_history(path):
     return admitted
 
 
-def _bounded_paths(paths):
-    result = list(islice(iter(paths), MAX_INPUTS + 1))
-    if len(result) > MAX_INPUTS:
-        raise ValueError(f'At most {MAX_INPUTS} history input paths are accepted')
+def _bounded_paths(paths, maximum=MAX_INPUTS):
+    result = list(islice(iter(paths), maximum + 1))
+    if len(result) > maximum:
+        raise ValueError(f'At most {maximum} history input paths are accepted')
     return result
 
 
@@ -356,15 +389,27 @@ def compose_history(input_paths, output, *, baseline_inputs=(), baseline_profile
     No baseline means all distinct originals form stage zero. An explicit
     baseline retains all its stages; new raw inputs are the next additive stage,
     even when they contribute no novel identity. Originals are copied unchanged.
-    Version defaults to 1 or the retained history version; explicit version 2
-    promotes older histories/profiles without enlarging an inherited capacity.
-    Version 2 histories cannot be downgraded.
+    Version defaults to 1 or the retained history version; explicit versions 2
+    and 3 promote older histories/profiles without enlarging inherited capacity.
+    Version 3 alone accepts the larger original/stage transport; no downgrade
+    or manufactured aggregate capture is permitted.
     """
-    additions, baseline = _bounded_paths(input_paths), _bounded_paths(baseline_inputs)
+    version = 1 if history_version is None else history_version
+    limits = history_limits(version)
+    peek = None
+    if baseline_history is not None:
+        _, hint, peek, _ = _read_index(baseline_history)
+        if history_version is None:
+            version = hint['schema']
+        elif version < hint['schema']:
+            raise ValueError('History version downgrade is unsupported')
+        limits = history_limits(version)
+    additions = _bounded_paths(input_paths, limits['input_limit'])
+    baseline = _bounded_paths(baseline_inputs, limits['input_limit'])
     if sum((bool(baseline), baseline_profile is not None, baseline_history is not None)) > 1:
         raise ValueError('Choose exactly one history baseline kind')
-    if len(additions) + len(baseline) + int(baseline_profile is not None) + int(baseline_history is not None) > MAX_INPUTS:
-        raise ValueError(f'At most {MAX_INPUTS} history input paths are accepted')
+    if len(additions) + len(baseline) + int(baseline_profile is not None) + int(baseline_history is not None) > limits['input_limit']:
+        raise ValueError(f"At most {limits['input_limit']} history input paths are accepted")
     output = _path(output)
     if output.exists() or output.is_symlink():
         raise ValueError('History output directory already exists; choose a new destination')
@@ -373,11 +418,11 @@ def compose_history(input_paths, output, *, baseline_inputs=(), baseline_profile
     prior = None
     prior_profile = None
     stages = None
-    version = 1 if history_version is None else history_version
-    limits = history_limits(version)
     selected_capacity = limits['union_limit'] if capacity is None else capacity
     if baseline_history is not None:
         prior = load_history(baseline_history)
+        if prior.index_sha256 != peek.sha256:
+            raise ValueError('Baseline history index changed after version preflight')
         if output.is_relative_to(prior.index_path.parent):
             raise ValueError('History output cannot be inside its baseline history')
         index = prior.index
@@ -412,15 +457,23 @@ def compose_history(input_paths, output, *, baseline_inputs=(), baseline_profile
         del raw
     integer(selected_capacity, limits['union_limit'], 'history capacity', 1)
 
+    source_bytes = sum(entry['size_bytes'] for entry in sources.values())
+    if source_bytes > limits['max_total_bytes']:
+        raise ValueError('Total original capture bytes exceed profile limit')
+
     def collect(paths):
+        nonlocal source_bytes
         for path in paths:
             _, pin = _read(path, limits['max_capture_bytes'], retain=False)
             external.append(pin)
             digest = pin.sha256
             if digest in sources:
                 continue
-            if len(sources) >= MAX_INPUTS:
+            if len(sources) >= limits['input_limit']:
                 raise ValueError('Observation input capacity exceeded')
+            source_bytes += pin.size_bytes
+            if source_bytes > limits['max_total_bytes']:
+                raise ValueError('Total original capture bytes exceed profile limit')
             sources[digest] = dict(sha256=digest, size_bytes=pin.size_bytes)
             readers[digest] = lambda pin=pin: _read(pin.path, limits['max_capture_bytes'], expected=pin.view())[0]
 
@@ -478,7 +531,7 @@ def compose_history(input_paths, output, *, baseline_inputs=(), baseline_profile
 
     for row in rows:
         line = _canonical(row) + b'\n'
-        if len(line) > MAX_LINE_BYTES:
+        if len(line) > limits['max_line_bytes']:
             raise ValueError('History catalogue row exceeds its line bound')
         if identities == MAX_SHARD_IDENTITIES or len(buffer) + len(line) > MAX_SHARD_BYTES:
             flush()
@@ -488,8 +541,8 @@ def compose_history(input_paths, output, *, baseline_inputs=(), baseline_profile
     flush()
     index['catalogue_sha256'] = digest.hexdigest()
     encoded = _canonical(index) + b'\n'
-    if len(encoded) > MAX_INDEX_BYTES:
-        raise ValueError('Observation history index exceeds 1 MiB')
+    if len(encoded) > limits['max_index_bytes']:
+        raise ValueError('Observation history index exceeds its version byte bound')
     # Recheck every original spelling, including duplicate aliases and baselines.
     for pin in external:
         _read(pin.path, pin.size_bytes, expected=pin.view(), retain=False)

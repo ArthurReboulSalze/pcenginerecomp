@@ -421,6 +421,11 @@ in consumer verification, build/cache/recovery closure and managed generation ar
 The inline formats remain supported with their original limits.
 An opt-in [extended observer/history-v2 profile](EXTENDED_CAPTURE.md) preserves
 full identities with larger bounded catalogues and framed original captures.
+History schema 3 additionally retains up to 4096 exact raw originals and 4096
+selection stages, with an 8 MiB index and 1 MiB catalogue lines. It preserves
+mixed per-input provenance and stage winners without capture compaction; v2's
+1,048,576 identities, 4,194,304 selected contributions and 128 GiB aggregate raw
+transport remain unchanged. V1/v2 and inline-profile defaults stay unchanged.
 It changes host tooling, not CPU/device semantics or guest checkpoint encoding.
 
 Consumer evidence has a host-side file boundary: `snapshots.SnapshotStore`

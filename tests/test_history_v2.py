@@ -41,7 +41,7 @@ class HistoryV2Tests(unittest.TestCase):
     def test_opt_in_defaults_strict_versions_and_legacy_limits(self):
         raw = self.write()
         for options in ({}, dict(history_version=1), dict(history_version=True),
-                        dict(history_version=0), dict(history_version=3)):
+                        dict(history_version=0), dict(history_version=4)):
             with self.subTest(options=options), self.assertRaises(ValueError):
                 self.make([raw], **options)
             self.assertFalse((self.root / 'history').exists())

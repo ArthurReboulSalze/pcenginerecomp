@@ -130,10 +130,29 @@ class ConsumerPreparationTests(unittest.TestCase):
         self.assertFalse((self.root/'downgrade').exists())
         two.revalidate(); one.revalidate()
 
+    def test_history_v3_recipe_promotes_inherits_and_refuses_v2_downgrade(self):
+        original = compose_history([self.capture],self.root/'original-v3-source')
+        spec = copy.deepcopy(self.spec)
+        spec['module'] = dict(kind='history',path='original-v3-source',history_version=3,capacity=131072)
+        output = self.root/'promoted-v3'; receipt = prepare.prepare_project(self.recipe(spec),output)
+        admitted = load_history(output/'observation-history')
+        self.assertEqual((admitted.index['schema'],admitted.index['capacity']),(3,131072))
+        self.assertEqual(admitted.index['inputs'],original.index['inputs'])
+        self.assertEqual(receipt['binding'],project._binding(project.verify(output/'project.toml')))
+        self.assertFalse(receipt['compiled']); self.assertFalse(receipt['executed'])
+        spec['module'] = dict(kind='history',path='promoted-v3/observation-history')
+        inherited = self.root/'inherited-v3'; prepare.prepare_project(self.recipe(spec),inherited)
+        self.assertEqual(load_history(inherited/'observation-history').index_sha256,admitted.index_sha256)
+        spec['module']['history_version'] = 2
+        with self.assertRaisesRegex(ValueError,'downgrade'):
+            prepare.prepare_project(self.recipe(spec),self.root/'downgrade-v3')
+        self.assertFalse((self.root/'downgrade-v3').exists())
+        original.revalidate(); admitted.revalidate()
+
     def test_extended_capacity_and_version_are_validated_before_output_allocation(self):
         variants = (dict(capacity=65537),dict(history_version=1,capacity=65537),
                     dict(history_version=2,capacity=1048577),
-                    *(dict(history_version=value) for value in (True,False,0,3,'2')))
+                    *(dict(history_version=value) for value in (True,False,0,4,'2')))
         for index,options in enumerate(variants):
             spec = copy.deepcopy(self.spec); spec['module'].update(options)
             destination = self.root/('bad-version-'+str(index))

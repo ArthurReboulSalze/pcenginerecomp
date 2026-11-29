@@ -28,7 +28,7 @@ _POP = {'PLA', 'PLP', 'PLX', 'PLY'}
 
 def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
            instruction_limit, context_limit, call_depth_limit=None, far_calls=False,
-           vector_jumps=False, read_vector_byte=None, is_vector=None, thunks=None, read_byte=None):
+           vector_jumps=False, read_vector_byte=None, is_vector=None, thunks=None, read_byte=None, evidence=None):
     """Select a versioned analysis without changing the original graph shape."""
     if type(far_calls) is not bool:
         raise ValueError('RAM/CD far-call selection requires a boolean')
@@ -44,12 +44,14 @@ def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
             raise ValueError('RAM/CD bank-call thunks require stack analysis and authenticated byte reads')
     elif read_byte is not None:
         raise ValueError('RAM/CD byte reads require declared bank-call thunks')
+    if evidence is not None and not (far_calls or vector_jumps):
+        raise ValueError('RAM/CD execution evidence requires stack analysis')
     if far_calls or vector_jumps:
         return _derive_stack(entries, mapping, fetch=fetch, is_code=is_code,
             is_ram=is_ram, canonical=canonical, instruction_limit=instruction_limit,
             context_limit=context_limit, call_depth_limit=call_depth_limit,
             vector_jumps=vector_jumps, read_vector_byte=read_vector_byte, is_vector=is_vector,
-            thunks=thunks, read_byte=read_byte)
+            thunks=thunks, read_byte=read_byte, evidence=evidence)
     return _derive_plain(entries, mapping, fetch=fetch, is_code=is_code,
         is_ram=is_ram, canonical=canonical, instruction_limit=instruction_limit,
         context_limit=context_limit, call_depth_limit=call_depth_limit)
@@ -255,7 +257,7 @@ def _derive_plain(entries, mapping, *, fetch, is_code, is_ram, canonical,
 
 def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
                   instruction_limit, context_limit, call_depth_limit, vector_jumps=False,
-                  read_vector_byte=None, is_vector=None, thunks=None, read_byte=None):
+                  read_vector_byte=None, is_vector=None, thunks=None, read_byte=None, evidence=None):
     """Track only stack bytes produced by analyzed instructions.
 
     This is an abstract byte stack, never a read of snapshot stack contents.
@@ -280,6 +282,28 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
     # resumes the caller at the declared continuation with its own proof.
     thunk_by_entry = {row['entry']: (index, row) for index, row in enumerate(thunks or ())}
     thunk_calls = 0
+    # Optional admitted execution evidence: exact executed identities (PC, full
+    # MPR, bytes). A callee returns normally under a mapping only if some
+    # executed JSR to it under that mapping had its +3 continuation executed
+    # too; a thunk's continuation and banks need the same kind of evidence.
+    executed, returns_normally, thunk_returns = set(), set(), set()
+    if evidence is not None:
+        executed = {(pc, tuple(mpr), tuple(data)) for pc, mpr, data in evidence}
+        executed_at = {(pc, mpr) for pc, mpr, _ in executed}
+        for pc, mpr, data in executed:
+            if len(data) == 3 and data[0] == 0x20:
+                target = data[1] | data[2] << 8
+                if ((pc+3)&65535, mpr) in executed_at:
+                    returns_normally.add((target, mpr))
+                if target in thunk_by_entry and ((pc+thunk_by_entry[target][1]['continuation'])&65535, mpr) in executed_at:
+                    thunk_returns.add(target)
+    evidenced_returns = 0
+
+    def ran(pc, mpr):
+        """The exact authenticated identity at pc under mpr executed in the evidence."""
+        try:ins, _ = fetch(pc, mpr)
+        except ValueError:return False
+        return (pc, tuple(mpr), tuple(ins.data)) in executed
 
     def origin(ins, mpr, kind):
         return kind, ins.pc, tuple(mpr), tuple(ins.physical), tuple(ins.data)
@@ -467,11 +491,17 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             detail.update(target=callee, low=inline[0], high=inline[1])
             thunk_calls += 1
             fresh = (None, None, None)
-            successors = [(callee, 'thunk_target', (callee, tuple(bank if i == contract['slot'] else old for i, old in enumerate(mpr)),
-                                                      fresh, 0, (), (), fresh, None), dict(detail, bank=bank))
-                          for bank in contract['banks']]
+            successors = []
+            for bank in contract['banks']:
+                mapped = tuple(bank if i == contract['slot'] else old for i, old in enumerate(mpr))
+                if evidence is not None and not ran(callee, mapped):
+                    stop('thunk_bank_unevidenced', thunk=dict(detail, bank=bank));continue
+                successors.append((callee, 'thunk_target', (callee, mapped, fresh, 0, (), (), fresh, None), dict(detail, bank=bank)))
             resume = (pc+contract['continuation'])&65535
-            successors.append((resume, 'thunk_continuation', (resume, mpr, fresh, 0, frames, cells, fresh, sp), detail))
+            if evidence is not None and ins.target not in thunk_returns:
+                stop('thunk_return_unevidenced', thunk=detail)
+            else:
+                successors.append((resume, 'thunk_continuation', (resume, mpr, fresh, 0, frames, cells, fresh, sp), detail))
         elif name in ('JSR','BSR'):
             if len(frames) >= call_depth_limit:stop('call_depth_limit', continuation=ins.next_pc);continue
             if len(cells) > 254:stop('stack_depth_limit');continue
@@ -498,7 +528,13 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
         elif vector_word is not None:successors=[(vector_word['target'],'vector_jump')]
         elif returned is not None:successors=[returned[:2]]
         elif name in BRANCHES or ins.mode=='zrl':successors=[(ins.target,'taken'),(ins.next_pc,'fallthrough')]
-        elif name in ('JSR','BSR'):successors=[(ins.target,'call')]
+        elif name in ('JSR','BSR'):
+            successors=[(ins.target,'call')]
+            if name == 'JSR' and (ins.target, tuple(mpr)) in returns_normally:
+                evidenced_returns += 1
+                fresh = (None, None, None)
+                successors.append((ins.next_pc, 'evidenced_return', (ins.next_pc, mpr, fresh, 0, frames, cells, fresh, sp),
+                                   dict(callee=ins.target, rule='executed_call_continuation')))
         elif name in ('JMP','BRA'):successors=[(ins.target,'jump')]
         else:successors=[(ins.next_pc,'fallthrough')]
         for item in successors:
@@ -519,11 +555,12 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             edge=dict(source=number,target=state_json(successor),kind=kind)
             if returned is not None:edge['return_word']=returned[2]
             if vector_word is not None:edge['vector_word']=vector_word
-            if len(item)>3:edge['thunk']=item[3]
+            if len(item)>3:edge['evidence' if kind == 'evidenced_return' else 'thunk']=item[3]
             contexts.add(successor[1])
             edges.append(edge)
             if successor not in scheduled:scheduled.add(successor);queue.append(successor)
     graph=dict(nodes=nodes,edges=edges,unresolved=frontiers,overlaps=overlaps,
         summary=dict(states=len(nodes),identities=len(union),contexts=len({tuple(n['mpr']) for n in nodes}),unresolved=len(frontiers)))
     if thunks is not None:graph['summary']['thunk_calls']=thunk_calls
+    if evidence is not None:graph['summary']['evidenced_returns']=evidenced_returns
     return graph, sorted(union.values(),key=_sort_key),list(roots.values())

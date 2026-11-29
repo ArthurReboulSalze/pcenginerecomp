@@ -42,6 +42,7 @@ MAX_MEDIA_BYTES = 4 * 1024 * 1024 * 1024
 MAX_TOTAL_LOAD_BYTES = 64 * 1024 * 1024
 MEDIA_ASSETS = frozenset(('disc', 'toc', 'libchdr'))
 MAX_THUNKS = 64
+MAX_EVIDENCE_IDENTITIES = 1048576
 GRAPH_DIGEST = 'canonical-json-sha256-v1'
 
 
@@ -249,11 +250,42 @@ def _thunk_options(thunks):
     return result
 
 
-def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges=None, thunks=None):
+def _evidence_options(evidence):
+    """Canonical executed identities bound to the admitted history they came from."""
+    _fields(evidence, {'history_sha256', 'identities'}, 'CD analysis execution evidence')
+    _digest(evidence['history_sha256'])
+    rows = evidence['identities']
+    if type(rows) is not list or not 1 <= len(rows) <= MAX_EVIDENCE_IDENTITIES:
+        raise ValueError('CD execution evidence requires 1..1048576 executed identities')
+    result = []
+    for row in rows:
+        if type(row) is not list or len(row) != 3:
+            raise ValueError('Each executed identity is [pc, mpr, data]')
+        pc, mpr, data = row
+        integer(pc, 65535, 'executed identity PC')
+        if type(mpr) is not list or len(mpr) != 8 or type(data) is not list or not 1 <= len(data) <= 7:
+            raise ValueError('Executed identities need eight MPR bytes and one to seven instruction bytes')
+        for value in mpr + data: integer(value, 255, 'executed identity byte')
+        result.append([pc, list(mpr), list(data)])
+    if result != sorted(result) or any(a == b for a, b in zip(result, result[1:])):
+        raise ValueError('Executed identities must be sorted and unique')
+    return dict(history_sha256=evidence['history_sha256'], identities=result)
+
+
+def evidence_from_history(history):
+    """Executed identities (any native or interpreted hit) of an admitted history."""
+    from .history import AdmittedHistory, load_history
+    admitted = history if isinstance(history, AdmittedHistory) else load_history(history)
+    rows = sorted({(row['pc'], tuple(row['mpr']), tuple(row['data'])) for row in admitted.instructions
+                   if row.get('native_hits', 0) + row.get('interpreted_hits', 0) > 0})
+    return dict(history_sha256=admitted.index_sha256, identities=[[pc, list(mpr), list(data)] for pc, mpr, data in rows])
+
+
+def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges=None, thunks=None, evidence=None):
     integer(instruction_limit, 100000, 'CD analysis instruction limit', 1)
     integer(context_limit, 4096, 'CD analysis context limit', 1)
     if analysis_policy is None:
-        if call_depth_limit is not None or data_ranges is not None or vector_ranges is not None or thunks is not None or instruction_limit != 10000 or context_limit != 256:
+        if call_depth_limit is not None or data_ranges is not None or vector_ranges is not None or thunks is not None or evidence is not None or instruction_limit != 10000 or context_limit != 256:
             raise ValueError('CD traversal options require an explicit analysis policy')
         return None
     if analysis_policy not in (ANALYSIS_POLICY, FAR_CALL_POLICY, VECTOR_POLICY):
@@ -298,6 +330,10 @@ def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instructio
         if analysis_policy not in (FAR_CALL_POLICY, VECTOR_POLICY):
             raise ValueError('Bank-call thunks require a stack-value analysis policy')
         result['thunks'] = _thunk_options(thunks)
+    if evidence is not None:
+        if analysis_policy not in (FAR_CALL_POLICY, VECTOR_POLICY):
+            raise ValueError('Execution evidence requires a stack-value analysis policy')
+        result['evidence'] = _evidence_options(evidence)
     return result
 
 
@@ -305,10 +341,11 @@ def _admit_analysis(value):
     fields = {'policy', 'call_depth_limit', 'data_ranges', 'instruction_limit', 'context_limit'}
     if type(value) is dict and value.get('policy') == VECTOR_POLICY: fields.add('vector_ranges')
     if type(value) is dict and 'thunks' in value: fields.add('thunks')
+    if type(value) is dict and 'evidence' in value: fields.add('evidence')
     _fields(value, fields, 'CD analysis options')
     result = _analysis_options(value['policy'], value['call_depth_limit'], value['data_ranges'],
                                value['instruction_limit'], value['context_limit'], value.get('vector_ranges'),
-                               value.get('thunks'))
+                               value.get('thunks'), value.get('evidence'))
     if result is None or not exact(value, result):
         raise ValueError('CD analysis options must be canonical')
     return result
@@ -424,7 +461,8 @@ def _derive(document, images, store, analysis=None, resident=None):
                     call_depth_limit=analysis['call_depth_limit'],
                     **(dict(vector_jumps=True,is_vector=is_vector,read_vector_byte=read_vector_byte)
                        if analysis['policy']==VECTOR_POLICY else dict(far_calls=True) if analysis['policy']==FAR_CALL_POLICY else {}),
-                    **(dict(thunks=analysis['thunks'], read_byte=read_source_byte) if 'thunks' in analysis else {}))
+                    **(dict(thunks=analysis['thunks'], read_byte=read_source_byte) if 'thunks' in analysis else {}),
+                    **(dict(evidence=analysis['evidence']['identities']) if 'evidence' in analysis else {}))
                 for row in instructions:
                     union[instruction_key(row)] = row
                 membership += len(instructions)
@@ -567,7 +605,7 @@ def admit(path, source_images, store, snapshot):
 
 def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, call_depth_limit=None,
             data_ranges=None, instruction_limit=10000, context_limit=256, resident_snapshot=None, resident_ranges=None,
-            vector_ranges=None, graph_record='full', thunks=None):
+            vector_ranges=None, graph_record='full', thunks=None, evidence_history=None):
     """Derive a closed declaration graph from an explicit numeric map and media.
 
     The optional analysis policy binds all traversal options into the declaration.
@@ -584,7 +622,8 @@ def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, 
     if graph_record not in ('full', 'digest'):
         raise ValueError('graph_record must be full or digest')
     from .discovery import _directory
-    analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges, thunks)
+    evidence = None if evidence_history is None else evidence_from_history(evidence_history)
+    analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges, thunks, evidence)
     if graph_record == 'digest' and analysis is None:
         raise ValueError('A digest graph record requires a bounded analysis policy')
     resident = None
@@ -640,12 +679,18 @@ def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, 
     return admitted
 
 
-def load(path, source_images):
+def load(path, source_images, *, evidence_history=None):
+    """Admit declarations; with ``evidence_history`` also re-check stored evidence against it."""
     path = _path(path)
     _ordinary(path, MAX_DECLARATION_BYTES)
     store = SnapshotStore()
     snapshot = store.read_json(path, max_bytes=MAX_DECLARATION_BYTES)
-    return admit(path, source_images, store, snapshot)
+    admitted = admit(path, source_images, store, snapshot)
+    if evidence_history is not None:
+        stored = (snapshot.value.get('analysis') or {}).get('evidence')
+        if stored is None or not exact(stored, evidence_from_history(evidence_history)):
+            raise ValueError('CD declaration execution evidence differs from the supplied observation history')
+    return admitted
 
 
 def copy_declarations(path, output, source_images):

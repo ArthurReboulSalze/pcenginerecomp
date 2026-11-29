@@ -129,12 +129,37 @@ registers unknown. A mismatched body, an unauthenticated inline byte, or a
 callee outside the group's sources stays an explicit frontier. The thunk body
 itself is not traversed or emitted by this rule.
 
-The contract is a consumer assertion, like selecting residency. In particular
-the admissible banks should come from executed evidence, such as capture
-identities proving the target ran under those banks; the toolkit does not yet
-check them against an observation history. Derived callee instructions remain
-declared candidates, and emitted code keeps its full-MPR and exact-byte guards.
-Graphs and declarations without thunks are unchanged.
+Without execution evidence the contract is a consumer assertion, like selecting
+residency. Derived callee instructions remain declared candidates, and emitted
+code keeps its full-MPR and exact-byte guards. Graphs and declarations without
+thunks are unchanged.
+
+## Returns and banks proven by execution evidence
+
+`declare-cd-loads --evidence-history HISTORY` (or `evidence_history=`) admits an
+[observation history](OBSERVATION_HISTORY.md) and stores its executed identities
+(logical PC, all eight MPR bytes, exact instruction bytes; any native or
+interpreted hit) in the analysis options, bound to the history's SHA256. Load
+rederives the graph from those stored identities;
+`verify-cd-loads --evidence-history HISTORY` additionally requires them to equal
+what that history yields. Stack-value policies only. With evidence:
+
+- **Proven returns.** A callee T returns normally under full mapping M if the
+  evidence executed some `JSR T` at C under M *and* executed C+3 under M. Every
+  analyzed `JSR T` under M then also continues at its own C+3 with the caller's
+  stack proof and unknown registers (`evidenced_return` edges). A call without
+  that pair of identities, or under another mapping, proves nothing; inline data
+  after calls stays a frontier.
+- **Thunk banks.** A declared bank is followed only if the callee's identity
+  under that bank, with the exact bytes fetched from this group's sources,
+  executed. Others become `thunk_bank_unevidenced` frontiers.
+- **Thunk continuations.** The caller resumes past a declared thunk only if some
+  executed call site of that entry also executed its continuation; otherwise
+  `thunk_return_unevidenced`.
+
+Nothing is inferred from zero-page bank bytes or snapshot RAM. Evidence proves
+that code ran under a mapping; it does not prove every path through it.
+Declarations without evidence are byte-identical to before.
 
 ## Qualification
 

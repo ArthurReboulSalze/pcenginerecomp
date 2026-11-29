@@ -421,6 +421,8 @@ def main(argv=None):
             cd.add_argument('--graph-record',choices=('full','digest'),default='full',
                 help='digest stores each analysis graph as its canonical SHA256 plus diagnostics; load still rederives it')
             cd.add_argument('--thunks',type=Path,help='JSON list of consumer-declared bank-call thunk contracts (stack-value policies)')
+        if name in ('declare-cd-loads','verify-cd-loads'):
+            cd.add_argument('--evidence-history',type=Path,help='Admitted observation history whose executed identities prove returns and thunk banks')
     root_emit = commands.add_parser('emit-roots', help='Emit translated operations from declared roots and an optional observed history')
     root_emit.add_argument('declarations', type=Path)
     declaration_images(root_emit)
@@ -769,8 +771,9 @@ def run_command(args):
                 admitted=declare(args.map,args.out,**images,analysis_policy=args.analysis_policy,
                     call_depth_limit=args.call_depth,data_ranges=args.data_range,vector_ranges=args.vector_range,instruction_limit=args.limit,context_limit=args.context_limit,
                     resident_snapshot=args.resident_snapshot,resident_ranges=args.resident_range,graph_record=args.graph_record,
-                    thunks=None if args.thunks is None else json.loads(args.thunks.read_text(encoding='utf-8')))
-            else:admitted=load(args.declarations,images)
+                    thunks=None if args.thunks is None else json.loads(args.thunks.read_text(encoding='utf-8')),
+                    evidence_history=args.evidence_history)
+            else:admitted=load(args.declarations,images,evidence_history=getattr(args,'evidence_history',None))
             if args.command=='emit-cd-loads':
                 from .emitter import emit_declarations
                 manifest=emit_declarations(args.declarations,None,args.out,source_images=images,

@@ -78,6 +78,40 @@ imitate an old recorder without an explicit profile can regress ordinary ports.
 The first objective is to measure the difference, not tune constants until a
 picture happens to look right.
 
+## Choosing the recorder settings
+
+`pcerecomp.tas_setup` reads an imported recording and names the runtime settings
+for its recorder, or refuses one this toolkit does not model:
+
+```sh
+python -m pcerecomp.replay_inputs import-bk2 movie.bk2 --source .local/game.pce --output .local/recording.json
+python -m pcerecomp.tas_setup profile .local/recording.json --rom .local/game.pce
+python -m pcerecomp.tas_setup apply .local/recording.json --rom .local/game.pce --recipe .local/recipe.toml --output .local/recipe-tas.toml --script .local/movie.pcei
+python -m pcerecomp.tas_setup locate .local/reference-frames.jsonl .local/toolkit-frames.jsonl
+```
+
+`profile` accepts only BizHawk 2.3.1 PCEHawk movies with a standard pad on port 1
+and ports 2-5 unplugged. It refuses other cores (for example the Mednafen-based
+TurboNyma/HyperNyma), other PCEHawk releases, extra or non-standard controllers,
+unrecognized sync settings and non-BK2 recordings, each with the reason. A movie
+without `SyncSettings.json` is assumed to use PCEHawk's defaults, and the report
+says so. The report lists the runtime fields, the HuCard reset requirement, the
+263 x 1365 = 358,995-tick frame period and the unsupported cases that stop
+explicitly.
+
+`apply` writes a new recipe beside an existing HuCard reset recipe, plus a new
+input script exported at that frame period. It refuses a recipe whose cartridge
+is not the movie's exact ROM, one that already binds an input script, or one whose
+tick limit ends before the movie, and it never replaces an existing file. The
+written recipe passes ordinary preparation validation. On the published Ninja
+Spirit movie it reproduces the qualified input script byte for byte.
+
+`locate` reads two complete `replay_compare` evidence streams and reports the first
+differing frame and block and whether that difference persists. Exit status is
+`0` when equal, `1` for a valid difference, `2` for invalid input and `3` for a
+refused recording. None of these commands runs an emulator; a selected profile is
+a precondition for synchronization, not proof of it.
+
 ## Find the first meaningful divergence
 
 1. Verify the raw ROM/movie hashes, effective controller settings and startup

@@ -126,7 +126,9 @@ frames) plays to its ending entirely as generated native code: 711,728,215 nativ
 instructions, zero interpreted, zero guard misses, with the ending image matching
 the original recording emulator. This is gameplay and ending synchronization, not
 whole-state parity with that emulator; the measured limits are in
-[TAS synchronization](docs/TAS_SYNCHRONIZATION.md).
+[TAS synchronization](docs/TAS_SYNCHRONIZATION.md). `python -m pcerecomp.tas_setup
+profile` reads an imported movie and names these settings, or refuses a recorder
+the toolkit does not model; `apply` writes them into a new recipe.
 
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The

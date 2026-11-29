@@ -28,6 +28,7 @@
 - [Resumable checkpoint/input exploration](INPUT_EXPLORATION.md)
 - [Checkpoint/TAS replay, random cohorts and stagnation stopping](CHECKPOINT_REPLAY.md)
 - [Goal-directed beam search, batched branches and per-frame checks](BEAM_SEARCH.md)
+- [Native route qualification against the interpreter reference](ROUTE_QUALIFICATION.md)
 - [External TAS synchronization and first-divergence diagnostics](TAS_SYNCHRONIZATION.md)
 - [Compare native extensions](NATIVE_EXTENSIONS.md)
 

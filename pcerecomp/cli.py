@@ -490,7 +490,14 @@ def main(argv=None):
     advice.add_argument('--pointer-range', type=physical_range, help='Explicit raw-file START:LENGTH, complete little-endian 16-bit entries')
     advice.add_argument('--pointer-base', type=lambda s: int(s, 0), help='Explicit subtraction base for advisory pointer targets')
     advice.add_argument('--out', type=Path, required=True)
+    route = commands.add_parser('qualify-route', help='Qualify one input route natively against its own interpreter reference')
+    route.add_argument('plan', type=Path)
+    route.add_argument('output', type=Path)
+    route.add_argument('--phase', choices=('baseline', 'native-build', 'qualify', 'all'), default='all')
     args = parser.parse_args(argv)
+    if args.command == 'qualify-route':
+        from .route_qualification import main as qualify_route
+        return qualify_route([str(args.plan), str(args.output), '--phase', args.phase])
     return run_command(args)
 
 

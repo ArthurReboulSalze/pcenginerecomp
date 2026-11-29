@@ -1,0 +1,90 @@
+name: Verification
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    # The same full gate run locally before every merge: authored fixtures only,
+    # no game, BIOS or private media. Desktop/SDL is off; check.py skips it.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            python: '3.11'
+          - os: windows-latest
+            python: '3.14'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      SDL_VIDEODRIVER: dummy
+      SDL_AUDIODRIVER: dummy
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install Ninja (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+      - name: Identify the checkout to Git-bound tests
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@invalid"
+      - name: Audit tracked files
+        run: python scripts/audit_public.py
+      - name: Configure, build and gate (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --parallel
+          python scripts/check.py --build build --python-timeout 7200
+      # The toolkit's audited builds refuse ambient compiler environments such as
+      # MSVC's INCLUDE/LIB, and the runner's standalone LLVM is too old for its MSVC
+      # STL. Use a self-contained LLVM-MinGW toolchain (the supported Windows
+      # setup), pinned to one release and verified by its published SHA256.
+      - name: Install pinned LLVM-MinGW (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'llvm-mingw.zip'
+          Invoke-WebRequest -Uri 'https://github.com/mstorsjo/llvm-mingw/releases/download/20261117/llvm-mingw-20261117-ucrt-x86_64.zip' -OutFile $zip
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412') { throw "llvm-mingw SHA256 mismatch: $hash" }
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64\bin')
+          # The default TEMP is an 8.3 short path (RUNNER~1); use the long form.
+          foreach ($name in 'TEMP','TMP','TMPDIR') { Add-Content $env:GITHUB_ENV "$name=$env:RUNNER_TEMP" }
+      - name: Configure, build and gate (Windows, LLVM-MinGW)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          clang++ --version
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
+          cmake --build build --parallel
+          python scripts/check.py --build build --python-timeout 7200
+      - name: Toolkit doctor
+        run: python -m pcerecomp doctor
+
+  optional-chd-build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - run: python scripts/bootstrap_chd.py --cc clang
+      - run: python -m pcerecomp doctor

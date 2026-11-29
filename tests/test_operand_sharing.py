@@ -4,6 +4,7 @@ from pathlib import Path
 from pcerecomp.emitter import emit_capture,emit_declarations
 from pcerecomp.native_catalog import load_native_catalog
 from tests.test_capture import capture,observation
+from scripts.build_config import consumer_compiler
 ROOT=Path(__file__).resolve().parents[1]
 OPS=[('LDA',0xA9),('LDX',0xA2),('LDY',0xA0),('ORA',0x09),('AND',0x29),('EOR',0x49),('ADC',0x69),('SBC',0xE9),('CMP',0xC9),('CPX',0xE0),('CPY',0xC0)]
 VALUES=(0,1,0x79,0x80,0xFF)
@@ -83,7 +84,7 @@ class OperandSharingTests(unittest.TestCase):
                         self.assertEqual(len(catalog.emitted),manifest['native_instructions_emitted']);self.assertFalse(catalog.observed)
                         manifest['operand_sharing']['schema']=True;(output/'module.json').write_text(json.dumps(manifest),encoding='utf-8')
                         with self.assertRaises(ValueError):load_native_catalog(output/'module.json',declarations,image_path=asset)
-    @unittest.skipUnless((shutil.which('clang++') or shutil.which('g++')) and shutil.which('cmake') and shutil.which('ninja'),'CMake/Ninja/C++ required')
+    @unittest.skipUnless(consumer_compiler() and shutil.which('cmake') and shutil.which('ninja'),'CMake/Ninja/C++ required')
     def test_compiled_immediates_match_literal_cpu_ram_t_decimal_cycles_and_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
             root=Path(tmp);emit_capture(source(),root/'module',operand_sharing=True)
@@ -116,6 +117,6 @@ pce_add_native_module(objects MODULE module/module.cpp MANIFEST module/module.js
 add_executable(operand-probe probe.cpp)
 target_link_libraries(operand-probe PRIVATE pce-runtime ${{objects}})
 ''',encoding='utf-8')
-            compiler=shutil.which('clang++') or shutil.which('g++')
+            compiler=consumer_compiler()
             for command in (['cmake','-S',str(root),'-B',str(root/'build'),'-G','Ninja','-DCMAKE_BUILD_TYPE=Release','-DCMAKE_CXX_COMPILER='+compiler],['cmake','--build',str(root/'build'),'--target','operand-probe','--parallel','2'],[str(root/'build'/('operand-probe.exe' if os.name=='nt' else 'operand-probe'))]):
                 result=subprocess.run(command,capture_output=True,text=True,timeout=180);self.assertEqual(result.returncode,0,result.stdout+result.stderr)

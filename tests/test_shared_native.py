@@ -10,9 +10,10 @@ import unittest
 
 from pcerecomp import project
 from tests.test_shared_emission import emit, shared_rows
+from scripts.build_config import consumer_compiler
 
 ROOT=Path(__file__).resolve().parent.parent
-COMPILER=shutil.which('clang++') or shutil.which('g++')
+COMPILER=consumer_compiler()
 
 
 @unittest.skipUnless(COMPILER and shutil.which('cmake') and shutil.which('ninja'),'CMake/Ninja/C++ required')

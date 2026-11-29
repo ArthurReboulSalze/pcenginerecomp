@@ -18,9 +18,10 @@ from pcerecomp import project
 from pcerecomp.capture import load_capture
 from pcerecomp.emitter import emit_capture
 from pcerecomp.isa import physical
+from scripts.build_config import consumer_compiler
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPILER = shutil.which('clang++') or shutil.which('g++')
+COMPILER = consumer_compiler()
 
 
 def prepare(directory):

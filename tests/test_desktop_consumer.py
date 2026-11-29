@@ -11,9 +11,10 @@ import unittest
 from examples.consumer.prepare import prepare
 from pcerecomp.project import sha256
 from scripts.build_config import cmake_cache
+from scripts.build_config import consumer_compiler
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPILER = shutil.which("clang++") or shutil.which("g++")
+COMPILER = consumer_compiler()
 DESKTOP = Path(os.environ.get("PCE_TEST_DESKTOP", ROOT / "build/pce-desktop.exe"))
 
 

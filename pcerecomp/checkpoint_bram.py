@@ -50,7 +50,11 @@ def _publish_receipt(output, identity, report):
         with os.fdopen(fd,'wb') as stream:
             stream.write(raw);stream.flush();os.fsync(stream.fileno())
         _owned_directory(output,identity)
-        _rename_new(temporary,output/'receipt.json')
+        try:_rename_new(temporary,output/'receipt.json')
+        except FileExistsError as error:
+            # A replaced directory can reuse the original inode on Linux and pass the
+            # identity check; the no-replace rename is the final guard. Report it.
+            raise ValueError('Receipt destination already exists; refusing to replace it') from error
     finally:
         # Never recreate a vanished directory or remove another writer's name.
         try:

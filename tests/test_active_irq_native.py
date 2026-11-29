@@ -9,9 +9,10 @@ import unittest
 
 from pcerecomp.capture import load_capture
 from tests import active_irq_fixture as fixture
+from scripts.build_config import consumer_compiler
 
 ROOT=Path(__file__).resolve().parent.parent
-COMPILER=shutil.which('clang++')or shutil.which('g++')
+COMPILER=consumer_compiler()
 
 
 @unittest.skipUnless(shutil.which('cmake')and shutil.which('ninja')and COMPILER,

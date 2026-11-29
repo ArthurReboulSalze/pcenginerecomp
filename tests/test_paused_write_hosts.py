@@ -16,6 +16,7 @@ from scripts.dev_observation import ObservationError, validate_paused_observatio
 from scripts.dev_write import WORK_RAM_MIRRORS, validate_paused_write
 from test_dev_observation_hosts import checkpoint_core, wire_records
 from test_dev_server_cli import HEADLESS, DESKTOP, ROOT
+from scripts.build_config import consumer_compiler
 
 
 BASE = 0x1F0000
@@ -252,7 +253,7 @@ class PausedWriteDesktopTests(unittest.TestCase):
         run_case(self, DESKTOP, 'desktop', desktop=True)
 
 
-COMPILER = shutil.which('clang++') or shutil.which('g++')
+COMPILER = consumer_compiler()
 
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja') and COMPILER,

@@ -13,9 +13,10 @@ from pcerecomp.abi import ABI
 from pcerecomp.emitter import emit_capture, emit_observation_profile
 from pcerecomp.observations import compose_observation_profile, observation_profile_provenance
 from tests.test_capture import MPR, capture, observation
+from scripts.build_config import consumer_compiler
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPILER = shutil.which('clang++') or shutil.which('g++')
+COMPILER = consumer_compiler()
 
 
 def inputs(root):

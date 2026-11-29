@@ -39,8 +39,11 @@ def main():
             data.decode("utf-8")
         except UnicodeDecodeError:
             problems.append(f"non-UTF8 content: {name}")
-    if total > 10*1024*1024:
-        problems.append("tracked source exceeds 10 MiB baseline publication cap")
+    # A tripwire for accidental bulk commits, not a size budget: the per-file
+    # cap, blocked extensions and binary/secret/path checks above are the real
+    # guards. Raised from the first baseline's 10 MiB as source and tests grew.
+    if total > 32*1024*1024:
+        problems.append("tracked source exceeds 32 MiB publication tripwire")
     for problem in problems:
         print(problem, file=sys.stderr)
     print(f"Audited {count} tracked text files, {total} bytes; {len(problems)} problems")

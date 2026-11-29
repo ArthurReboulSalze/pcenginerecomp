@@ -682,13 +682,12 @@ still configures and may perform compiler probes; it skips consumer compilation
 and linking. Transport unit tests alone do not prove a usable native package.
 Keep all cached game binaries and private evidence out of publication.
 
-The initial GitHub credential permits source publication but lacks the
-`workflow` scope needed to publish Actions workflows. The reviewed pipeline
-is retained as `.github/ci-template.yml`; it does not execute in that location.
-After the repository owner authorizes `gh auth refresh -h github.com -s workflow`,
-copy that file to `.github/workflows/ci.yml`, commit and push. The template
-runs synthetic tests on Windows/Linux/macOS and builds the optional pinned
-CHD backend. It uses no game input. A template is not a passing CI run.
+`.github/workflows/ci.yml` runs on every pull request and push to `main`: the
+public-file audit, a Release Ninja build and the full `scripts/check.py` gate on
+Linux (Python 3.11, the minimum) and Windows (clang, Python 3.14), plus the
+optional pinned CHD backend build. It uses authored fixtures only, never game,
+BIOS or private media. Publishing a workflow file requires a GitHub credential
+with the `workflow` scope (`gh auth refresh -h github.com -s workflow`).
 
 Stage only authored source, synthetic tests and documentation, inspect
 `git diff --cached`, then run `python scripts/audit_public.py`. The audit

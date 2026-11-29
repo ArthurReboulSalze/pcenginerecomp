@@ -13,9 +13,10 @@ from pcerecomp.emitter import emit_observation_profile
 from pcerecomp.observations import (compose_observation_profile, load_observation_profile,
                                     compose_additive_observation_profile)
 from tests.test_queued_persistence import isolated_environment
+from scripts.build_config import consumer_compiler
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPILER = shutil.which('clang++') or shutil.which('g++')
+COMPILER = consumer_compiler()
 MPR = [255, 248, 128, 129, 130, 131, 132, 0]
 
 

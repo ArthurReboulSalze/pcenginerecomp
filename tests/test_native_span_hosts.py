@@ -14,6 +14,7 @@ from pcerecomp.emitter import emit_capture
 from tests import test_project
 from tests.test_capture import capture, observation
 from scripts.build_config import cmake_cache
+from scripts.build_config import consumer_compiler
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -65,10 +66,10 @@ class SpanConsumerContractTests(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which('cmake') and shutil.which('ninja') and
-                     (shutil.which('clang++') or shutil.which('g++')), 'CMake/Ninja/C++ required')
+                     consumer_compiler(), 'CMake/Ninja/C++ required')
 class NativeSpanHostTests(unittest.TestCase):
     def test_same_binary_caps_preserve_actual_source_captures_and_host_results(self):
-        compiler = shutil.which('clang++') or shutil.which('g++')
+        compiler = consumer_compiler()
         cache = cmake_cache(ROOT/'build', os.environ.get('PCE_TEST_CMAKE_CACHE'))
         sdk = None
         if cache:

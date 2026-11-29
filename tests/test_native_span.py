@@ -11,9 +11,10 @@ from pcerecomp.cli import main
 from pcerecomp.emitter import emit_capture
 from tests.test_capture import capture, observation
 from tests.generate_native_span_fixture import generate
+from scripts.build_config import consumer_compiler
 
 ROOT = Path(__file__).resolve().parent.parent
-COMPILER = shutil.which('clang++') or shutil.which('g++')
+COMPILER = consumer_compiler()
 
 
 class SpanEmissionTests(unittest.TestCase):

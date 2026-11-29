@@ -75,6 +75,33 @@ package. Keep its SDK, inputs and build in place. Input frame zero must identify
 the intended recording boundary; the controller records this caller declaration
 and advances from the real checkpoint without adjusting clocks or counters.
 
+Save that seed from a launch with the reference capability enabled. Every
+replay host starts with `reference_enabled=True` (so `--reference` can switch
+tiers), and a checkpoint's identity includes that capability; a seed saved
+without it is refused at load with `checkpoint binary/module/source/media/profile
+identity mismatch`. A failed case's receipt reason, also printed as `failure`
+by the CLI, ends with the host's own last stderr line, because the controller
+alone only sees the closed socket. Run this from the SDK checkout:
+
+```python
+from pathlib import Path
+from pcerecomp import project
+from pcerecomp.host_session import owned_session
+
+out = Path('.local/seed'); (out/'checkpoints').mkdir(parents=True)
+launch = project.prepare_launch(Path('.local/consumer/project.toml'), Path('.local/consumer-build'),
+    dev_port=0, start_paused=True, checkpoint_dir=out/'checkpoints', reference_enabled=True)
+with owned_session(launch['command'], out, 'seed') as client:
+    client.call('save_checkpoint', name='seed.pcec'); client.call('quit')
+```
+
+The controller drives every input itself, so build the sweep package without an
+`[input_script]`. Because a historical `recorder_profile` other than `hardware`
+requires an input script, a sweep package uses the hardware profile. That is
+sufficient for coverage, which does not depend on the movie staying
+synchronized; the [movie stagnation](#movie-stagnation-is-a-report-not-a-cut)
+report says when the replayed movie stopped reaching new code.
+
 ```sh
 python scripts/dev_replay.py .local/replay --descriptor .local/consumer/project.toml --build .local/consumer-build --seed .local/checkpoints/seed.pcec --recording .local/recording.json --baseline-start-frame 0 --baseline-frames 3000 --seed-interval-frames 300 --trials-per-cohort 4 --chunk-frames 300 --min-frames 18000 --stagnation-frames 1800 --max-frames 36000 --min-wall-seconds 300 --max-wall-seconds 600
 ```

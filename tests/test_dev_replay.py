@@ -120,6 +120,18 @@ class ReplayTests(unittest.TestCase):
         for bad in (0,True,replay.MAX_FRAMES+1):
             with self.subTest(bad=bad),self.assertRaises(ValueError):self.start(f'bad{bad}',movie_stagnation_frames=bad)
 
+    def test_failed_receipt_carries_the_hosts_own_last_stderr_line(self):
+        def refused(parent,recording,request,known,case):
+            (case/'stderr.log').write_bytes(b'PCE_DEV_PORT=1\ncheckpoint identity mismatch\n\n')
+            raise ConnectionResetError('forcibly closed')
+        directory=self.start('refused');state=replay.run(directory,refused)
+        self.assertEqual(state['status'],'failed')
+        reason=json.loads((directory/'cases'/'attempt-00000000'/'receipt.json').read_bytes())['reason']
+        self.assertEqual(reason,'ConnectionResetError: forcibly closed | host stderr: checkpoint identity mismatch')
+        self.assertEqual(replay._failure_reason(directory,state),reason)
+        silent=self.start('silent');state=replay.run(silent,lambda *args:(_ for _ in ()).throw(ValueError('no host')))
+        self.assertEqual(replay._failure_reason(silent,state),'ValueError: no host')
+
     def test_experiments_without_movie_stagnation_still_validate_and_omit_it(self):
         directory=self.start('legacy');config=json.loads((directory/'config.json').read_bytes())
         config.pop('movie_stagnation_frames');replay._config(config)

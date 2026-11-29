@@ -597,7 +597,7 @@ def run(directory,runner,*,max_trials=None,recover_interrupted=False):
             except Exception as error:
                 artifacts=[p for p in _partial(case) if Path(p['path'])!=case/'receipt.json']
                 write(case/'receipt.json',dict(schema=1,passed=False,interrupted=False,execution_qualified=False,
-                    reason=type(error).__name__+': '+str(error),artifacts=artifacts))
+                    reason=type(error).__name__+': '+str(error)+_host_detail(case),artifacts=artifacts))
                 state['status']='failed';_save(directory,state);return copy.deepcopy(state)
             job+=1;retries=0
             if job>1:completed+=1
@@ -718,6 +718,21 @@ class ReplayTCPRunner:
         return dict(checkpoint=row,status=after)
 
 
+def _host_detail(case):
+    """The host's own last stderr line; a refused launch otherwise looks like a reset socket."""
+    try:lines=(case/'stderr.log').read_bytes()[-65536:].decode('utf-8','replace').splitlines()
+    except OSError:return ''
+    lines=[line.strip() for line in lines if line.strip() and not line.startswith('PCE_DEV_PORT=')]
+    return ' | host stderr: '+lines[-1][:500] if lines else ''
+
+
+def _failure_reason(directory,state):
+    if state['status']!='failed' or not state['attempts']:return None
+    receipt=directory/'cases'/('attempt-%08d'%(state['attempts']-1))/'receipt.json'
+    try:return read(receipt).get('reason')
+    except (OSError,ValueError):return None
+
+
 def main(argv=None):
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('directory',type=Path);p.add_argument('--descriptor',type=Path,required=True);p.add_argument('--build',type=Path,required=True)
@@ -740,7 +755,7 @@ def main(argv=None):
               max_trials=a.max_trials,recover_interrupted=a.recover_interrupted)
     baseline=state['results'][0] if state['results'] else {}
     print(json.dumps(dict(status=state['status'],trials=state['accepted_trials'],seeds=len(state['seeds']),identities=len(state['coverage']),
-                          movie_stagnation=baseline.get('movie_stagnation'))))
+                          movie_stagnation=baseline.get('movie_stagnation'),failure=_failure_reason(a.directory,state))))
     return 0 if state['status'] in ('pending','complete') else 2
 
 

@@ -89,28 +89,24 @@ def consumer_session(descriptor,build,output,checkpoint_dir,checkpoint,*,capture
         write(output/'receipt.json', record | {'error': error, 'executed': False})
         raise ValueError(error)
     with (output/'stdout.log').open('xb') as stdout,(output/'stderr.log').open('xb') as stderr:
-        process=subprocess.Popen(launch['command'],stdout=stdout,stderr=stderr,creationflags=subprocess.CREATE_NO_WINDOW if os.name=='nt' else 0)
+        from .host_session import owned_process
+        process=None
         try:
-            deadline=time.monotonic()+20
-            while time.monotonic()<deadline:
-                with (output/'stderr.log').open('rb') as stream:diagnostic=stream.read(65536).decode('utf-8',errors='replace')
-                match=re.search(r'PCE_DEV_PORT=(\d+)',diagnostic)
-                if match:port=int(match[1]);break
-                if process.poll() is not None:raise ValueError('Owned loader consumer exited: '+diagnostic)
-                time.sleep(.02)
-            else:raise TimeoutError('Owned loader consumer did not announce TCP')
-            with DevClient(port,journal=wire) as client:
-                record['initial']=client.call('status');yield client,record
-                record['final']=client.call('status');client.call('quit')
-            process.wait(timeout=15)
-            if process.returncode!=0:raise ValueError('Loader consumer failed')
-            cap,sha=load_capture(capture)
-            if not cap['complete'] or cap['dropped_instructions'] or cap['unreadable_instructions']:raise ValueError('Loader source capture has losses')
-            record.update(passed=True,closed=True,capture_sha256=sha,retired=cap['retired_instructions'],keys=len(cap['observations']))
+            with owned_process(launch['command'],stdout,stderr,output/'stderr.log',label='loader-consumer',evidence=output,
+                             start_timeout=20,offscreen=False) as (process,port):
+                with DevClient(port,journal=wire) as client:
+                    record['initial']=client.call('status');yield client,record
+                    record['final']=client.call('status');client.call('quit')
+                process.wait(timeout=15)
+                if process.returncode!=0:raise ValueError('Loader consumer failed')
+                cap,sha=load_capture(capture)
+                if not cap['complete'] or cap['dropped_instructions'] or cap['unreadable_instructions']:raise ValueError('Loader source capture has losses')
+                record.update(passed=True,closed=True,capture_sha256=sha,retired=cap['retired_instructions'],keys=len(cap['observations']))
         except BaseException as error:record['error']=repr(error);raise
         finally:
-            if process.poll() is None:process.terminate();process.wait(timeout=10)
-            record['process_closed']=True;record['exit_code']=process.returncode;write(output/'receipt.json',record)
+            # owned_process has already retired (and journaled) the host.
+            record['process_closed']=process is None or process.poll() is not None
+            record['exit_code']=None if process is None else process.returncode;write(output/'receipt.json',record)
 
 def probe(client,group,options):
     before=client.call('status');old=seed(before);loader=options['loader'];mapping=[a if b is None else b for a,b in zip(old[7:],loader['mpr'])]

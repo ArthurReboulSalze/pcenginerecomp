@@ -24,36 +24,60 @@ def offscreen_environment(base=None):
     return dict(os.environ if base is None else base, **OFFSCREEN)
 
 
+def _wait_for_port(process, stderr_path, label, timeout):
+    deadline = time.monotonic() + timeout
+    while True:
+        text = Path(stderr_path).read_text(encoding='utf-8', errors='replace')
+        match = re.search(r'PCE_DEV_PORT=(\d+)', text)
+        if match:
+            return int(match[1])
+        if process.poll() is not None or time.monotonic() >= deadline:
+            raise ValueError(f'{label} host did not start: {text[-1000:]}')
+        time.sleep(0.02)
+
+
+@contextmanager
+def owned_process(argv, stdout, stderr, stderr_path, *, label, evidence=None, environment=None,
+                  start_timeout=30, offscreen=True):
+    """Start one owned host, journal it, yield ``(process, port)``, then retire it.
+
+    ``stdout``/``stderr`` are open binary files the caller owns and names, so each
+    caller keeps its own evidence layout. The port is read from the host's
+    ``PCE_DEV_PORT=`` announcement. On leaving, a still-running process is
+    terminated, then killed after five seconds; the journal records which.
+    """
+    from .process_journal import tracked
+    base = os.environ if environment is None else environment
+    process = subprocess.Popen([str(part) for part in argv], env=offscreen_environment(base) if offscreen else dict(base),
+                               stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
+                               creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+    with tracked(process, label=label, executable=argv[0], evidence=evidence) as exit_record:
+        try:
+            yield process, _wait_for_port(process, stderr_path, label, start_timeout)
+        finally:
+            if process.poll() is None:
+                exit_record['ended_by'] = 'owner-terminate'
+                process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    exit_record['ended_by'] = 'owner-kill'
+                    process.kill()
+                    process.wait(timeout=5)
+
+
 @contextmanager
 def owned_session(argv, output, name, *, environment=None, start_timeout=30, call_timeout=180, journal=True):
+    """``owned_process`` plus a ``DevClient``: stdout/stderr as ``<name>.stdout``/``.stderr``."""
     from scripts.dev_client import DevClient
     output = Path(output)
     stdout_path, stderr_path = output/f'{name}.stdout', output/f'{name}.stderr'
     with stdout_path.open('xb') as stdout, stderr_path.open('xb') as stderr:
-        process = subprocess.Popen([str(part) for part in argv], env=offscreen_environment(environment),
-                                   stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
-                                   creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
-        try:
-            deadline = time.monotonic() + start_timeout
-            while True:
-                text = stderr_path.read_text(encoding='utf-8', errors='replace')
-                match = re.search(r'PCE_DEV_PORT=(\d+)', text)
-                if match:
-                    break
-                if process.poll() is not None or time.monotonic() >= deadline:
-                    raise ValueError(f'{name} host did not start: {text[-1000:]}')
-                time.sleep(0.02)
-            with DevClient(int(match[1]), timeout=30, journal=output/f'{name}.tcp.jsonl' if journal else None) as client:
+        with owned_process(argv, stdout, stderr, stderr_path, label=name, evidence=output,
+                           environment=environment, start_timeout=start_timeout) as (process, port):
+            with DevClient(port, timeout=30, journal=output/f'{name}.tcp.jsonl' if journal else None) as client:
                 client.timeout = call_timeout
                 yield client
                 client.call('quit')
             if process.wait(timeout=30) != 0:
                 raise ValueError(f'{name} host refused or faulted')
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait(timeout=5)

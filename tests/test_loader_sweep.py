@@ -78,7 +78,7 @@ class LoaderSweepTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             with patch('pcerecomp.loader_sweep.project.prepare_launch', return_value=launch):
-                with patch('pcerecomp.loader_sweep.subprocess.Popen') as process:
+                with patch('pcerecomp.host_session.subprocess.Popen') as process:
                     with self.assertRaisesRegex(ValueError, 'original sweep package'):
                         with consumer_session(root/'project.toml', root/'build', root/'call',
                                               root/'checkpoints', 'baseline.pcec', expected_origin=ORIGIN):

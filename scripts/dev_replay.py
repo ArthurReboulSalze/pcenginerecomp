@@ -605,17 +605,9 @@ class ReplayTCPRunner:
         write(case/'launch.json',launch)
         stdout_path,stderr_path=case/'final.json',case/'stderr.log'
         with stdout_path.open('xb') as stdout,stderr_path.open('xb') as stderr,(case/'chunks.jsonl').open('xb') as trace:
-            process=subprocess.Popen(launch['command'],stdin=subprocess.DEVNULL,stdout=stdout,stderr=stderr,
-                env=dict(os.environ,SDL_VIDEODRIVER='dummy',SDL_RENDER_DRIVER='software',SDL_AUDIODRIVER='dummy'),
-                creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-            try:
-                deadline=time.monotonic()+30
-                while True:
-                    found=re.search(r'PCE_DEV_PORT=(\d+)',stderr_path.read_text(encoding='utf-8',errors='replace'))
-                    if found:break
-                    require(process.poll() is None and time.monotonic()<deadline,'Owned replay host did not start')
-                    time.sleep(.02)
-                with DevClient(int(found[1]),timeout=30,journal=case/'wire.jsonl') as client:
+            from pcerecomp.host_session import owned_process
+            with owned_process(launch['command'],stdout,stderr,stderr_path,label='replay-host',evidence=case) as (process,port):
+                with DevClient(port,timeout=30,journal=case/'wire.jsonl') as client:
                     for port in range(5):client.call('set_input',port=port,mask=0)
                     before=client.call('status');chunk_count=0;saved=[];source_count=0;known=set(known_keys)
                     elapsed=0;last=0;started=time.monotonic();limits=request['limits'];reason=None
@@ -684,11 +676,6 @@ class ReplayTCPRunner:
                     elapsed_seconds=wall,natural_quit=True,
                     evidence=dict(launch=str(case/'launch.json'),wire=str(case/'wire.jsonl'),stderr=str(stderr_path),
                                   imported_checkpoint=str(checkpoints/'parent.pcec'),chunks=str(case/'chunks.jsonl')))
-            finally:
-                if process.poll() is None:
-                    process.terminate()
-                    try:process.wait(timeout=5)
-                    except subprocess.TimeoutExpired:process.kill();process.wait(timeout=5)
 
     @staticmethod
     def _save(client,directory,name,input_frame,*,invoke=None):

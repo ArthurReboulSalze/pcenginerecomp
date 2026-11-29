@@ -494,7 +494,17 @@ def main(argv=None):
     route.add_argument('plan', type=Path)
     route.add_argument('output', type=Path)
     route.add_argument('--phase', choices=('baseline', 'native-build', 'qualify', 'all'), default='all')
+    journal = commands.add_parser('process-journal', help='Show toolkit-launched host processes and how they ended')
+    journal.add_argument('--around'); journal.add_argument('--since')
+    journal.add_argument('--seconds', type=int, default=60); journal.add_argument('--directory', type=Path)
     args = parser.parse_args(argv)
+    if args.command == 'process-journal':
+        from .process_journal import main as process_journal
+        forwarded = ['--seconds', str(args.seconds)]
+        for flag in ('around', 'since', 'directory'):
+            if getattr(args, flag) is not None:
+                forwarded += ['--'+flag, str(getattr(args, flag))]
+        return process_journal(forwarded)
     if args.command == 'qualify-route':
         from .route_qualification import main as qualify_route
         return qualify_route([str(args.plan), str(args.output), '--phase', args.phase])

@@ -390,18 +390,9 @@ def _probe(command, output, name):
         def retain(direction,identity,raw):
             record=dict(direction=direction,id=identity,bytes=len(raw),sha256=hashlib.sha256(raw).hexdigest(),raw_base64=base64.b64encode(raw).decode('ascii'))
             raw_wire.write((json.dumps(record,sort_keys=True,separators=(',',':'))+'\n').encode('utf-8'));raw_wire.flush();os.fsync(raw_wire.fileno())
-        child=subprocess.Popen(command,stdin=subprocess.DEVNULL,stdout=stdout,stderr=stderr,env=environment,
-            creationflags=getattr(subprocess,'CREATE_NO_WINDOW',0))
-        try:
-            end=time.monotonic()+30
-            while True:
-                text=log.read_text(encoding='utf-8',errors='replace')
-                match=re.search(r'PCE_DEV_PORT=(\d+)',text)
-                if match:
-                    break
-                _require(child.poll() is None and time.monotonic()<end,'paused probe did not start: '+text[-1000:])
-                time.sleep(.02)
-            with socket.create_connection(('127.0.0.1',int(match[1])),timeout=30) as connection:
+        from .host_session import owned_process
+        with owned_process(command,stdout,stderr,log,label=name,evidence=output,environment=environment,offscreen=False) as (child,port):
+            with socket.create_connection(('127.0.0.1',port),timeout=30) as connection:
                 reader=connection.makefile('rb')
                 for identity,cmd in ((1,'status'),(2,'quit')):
                     request=dict(id=identity,cmd=cmd)
@@ -419,12 +410,6 @@ def _probe(command, output, name):
             _require(re.fullmatch('[0-9a-f]{64}',host.get('checkpoint_identity','')) is not None,
                 'host predates continuation identity reporting; perform one cold adoption with the current audited SDK')
             return dict(status=status,wire=wire,wire_sha256=project.sha256(wire_path),wire_file=wire_path.name,exit_code=0)
-        finally:
-            if child.poll() is None:
-                child.terminate()
-                try:child.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    child.kill();child.wait(timeout=5)
 
 
 def _admit(source_descriptor,source_build,destination_descriptor,destination_build,

@@ -28,7 +28,7 @@ _POP = {'PLA', 'PLP', 'PLX', 'PLY'}
 
 def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
            instruction_limit, context_limit, call_depth_limit=None, far_calls=False,
-           vector_jumps=False, read_vector_byte=None, is_vector=None, thunks=None, read_byte=None, evidence=None):
+           vector_jumps=False, read_vector_byte=None, is_vector=None, thunks=None, read_byte=None, evidence=None, jump_tables=None):
     """Select a versioned analysis without changing the original graph shape."""
     if type(far_calls) is not bool:
         raise ValueError('RAM/CD far-call selection requires a boolean')
@@ -39,11 +39,11 @@ def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
             raise ValueError('RAM/CD vector analysis requires authenticated reads and protected ranges')
     elif read_vector_byte is not None or is_vector is not None:
         raise ValueError('RAM/CD vector callbacks require explicit vector analysis')
-    if thunks is not None:
+    if thunks is not None or jump_tables is not None:
         if not (far_calls or vector_jumps) or not callable(read_byte):
-            raise ValueError('RAM/CD bank-call thunks require stack analysis and authenticated byte reads')
+            raise ValueError('RAM/CD thunks and jump tables require stack analysis and authenticated byte reads')
     elif read_byte is not None:
-        raise ValueError('RAM/CD byte reads require declared bank-call thunks')
+        raise ValueError('RAM/CD byte reads require declared thunks or jump tables')
     if evidence is not None and not (far_calls or vector_jumps):
         raise ValueError('RAM/CD execution evidence requires stack analysis')
     if far_calls or vector_jumps:
@@ -51,7 +51,7 @@ def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
             is_ram=is_ram, canonical=canonical, instruction_limit=instruction_limit,
             context_limit=context_limit, call_depth_limit=call_depth_limit,
             vector_jumps=vector_jumps, read_vector_byte=read_vector_byte, is_vector=is_vector,
-            thunks=thunks, read_byte=read_byte, evidence=evidence)
+            thunks=thunks, read_byte=read_byte, evidence=evidence, jump_tables=jump_tables)
     return _derive_plain(entries, mapping, fetch=fetch, is_code=is_code,
         is_ram=is_ram, canonical=canonical, instruction_limit=instruction_limit,
         context_limit=context_limit, call_depth_limit=call_depth_limit)
@@ -257,7 +257,7 @@ def _derive_plain(entries, mapping, *, fetch, is_code, is_ram, canonical,
 
 def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
                   instruction_limit, context_limit, call_depth_limit, vector_jumps=False,
-                  read_vector_byte=None, is_vector=None, thunks=None, read_byte=None, evidence=None):
+                  read_vector_byte=None, is_vector=None, thunks=None, read_byte=None, evidence=None, jump_tables=None):
     """Track only stack bytes produced by analyzed instructions.
 
     This is an abstract byte stack, never a read of snapshot stack contents.
@@ -298,6 +298,11 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
                 if target in thunk_by_entry and ((pc+thunk_by_entry[target][1]['continuation'])&65535, mpr) in executed_at:
                     thunk_returns.add(target)
     evidenced_returns = 0
+    # Consumer-declared JMP (abs,X) tables: exact dispatch bytes and an entry
+    # count. Targets are read from authenticated bytes; with evidence, only
+    # targets whose exact identity executed are followed.
+    table_by_pc = {row['pc']: (index, row) for index, row in enumerate(jump_tables or ())}
+    table_jumps = 0
 
     def ran(pc, mpr):
         """The exact authenticated identity at pc under mpr executed in the evidence."""
@@ -401,7 +406,29 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
         if name in ('RTI', 'BRK'):
             stop('interrupt_return' if name == 'RTI' else 'interrupt_vector');continue
         vector_word = None
-        if name == 'JMP' and ins.target is None:
+        table_targets = None
+        if name == 'JMP' and ins.target is None and pc in table_by_pc:
+            index, table = table_by_pc[pc]
+            detail = dict(table=index, pc=pc, entries=table['entries'])
+            if ins.mode != 'iax' or list(ins.data) != table['data']:
+                stop('jump_table_mismatch', table=detail);continue
+            base = ins.data[1] | ins.data[2]<<8
+            table_targets = []
+            try:
+                for entry in range(table['entries']):
+                    low, low_source = read_byte((base+2*entry)&65535, mpr, code=False)
+                    high, high_source = read_byte((base+2*entry+1)&65535, mpr, code=False)
+                    integer(low, 255, 'RAM/CD jump table byte');integer(high, 255, 'RAM/CD jump table byte')
+                    target = low | high<<8
+                    if evidence is not None and not ran(target, mpr):
+                        stop('table_target_unevidenced', table=dict(detail, entry=entry, target=target));continue
+                    table_targets.append((target, dict(detail, entry=entry, target=target,
+                        low=dict(logical=(base+2*entry)&65535, value=low, provenance=low_source),
+                        high=dict(logical=(base+2*entry+1)&65535, value=high, provenance=high_source))))
+            except ValueError as error:
+                stop('jump_table_unproven', detail=str(error), table=detail);continue
+            table_jumps += 1
+        if name == 'JMP' and ins.target is None and table_targets is None:
             if not vector_jumps:stop('indirect_jump');continue
             if ins.mode not in ('ind','iax'):stop('unsupported_indirect_jump');continue
             if ins.mode == 'iax' and facts[1] is None:
@@ -525,6 +552,9 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             returned = (target, 'return' if matched else 'reconstructed_return',
                 dict(low=dict(value=low[0],origin=origin_json(low[1])), high=dict(value=high[0],origin=origin_json(high[1])), matched_call=matched))
         if name == 'JSR' and ins.target in thunk_by_entry:pass
+        elif table_targets is not None:
+            successors=[(target,'table_jump',(target,next_mpr,tuple(updated),next_t,next_frames,next_cells,tuple(new_origins),next_sp),detail)
+                        for target, detail in table_targets]
         elif vector_word is not None:successors=[(vector_word['target'],'vector_jump')]
         elif returned is not None:successors=[returned[:2]]
         elif name in BRANCHES or ins.mode=='zrl':successors=[(ins.target,'taken'),(ins.next_pc,'fallthrough')]
@@ -555,7 +585,7 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             edge=dict(source=number,target=state_json(successor),kind=kind)
             if returned is not None:edge['return_word']=returned[2]
             if vector_word is not None:edge['vector_word']=vector_word
-            if len(item)>3:edge['evidence' if kind == 'evidenced_return' else 'thunk']=item[3]
+            if len(item)>3:edge[{'evidenced_return':'evidence','table_jump':'table'}.get(kind,'thunk')]=item[3]
             contexts.add(successor[1])
             edges.append(edge)
             if successor not in scheduled:scheduled.add(successor);queue.append(successor)
@@ -563,4 +593,5 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
         summary=dict(states=len(nodes),identities=len(union),contexts=len({tuple(n['mpr']) for n in nodes}),unresolved=len(frontiers)))
     if thunks is not None:graph['summary']['thunk_calls']=thunk_calls
     if evidence is not None:graph['summary']['evidenced_returns']=evidenced_returns
+    if jump_tables is not None:graph['summary']['table_jumps']=table_jumps
     return graph, sorted(union.values(),key=_sort_key),list(roots.values())

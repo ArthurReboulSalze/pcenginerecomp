@@ -43,6 +43,7 @@ MAX_TOTAL_LOAD_BYTES = 64 * 1024 * 1024
 MEDIA_ASSETS = frozenset(('disc', 'toc', 'libchdr'))
 MAX_THUNKS = 64
 MAX_EVIDENCE_IDENTITIES = 1048576
+MAX_JUMP_TABLES = 256
 GRAPH_DIGEST = 'canonical-json-sha256-v1'
 
 
@@ -250,6 +251,25 @@ def _thunk_options(thunks):
     return result
 
 
+def _jump_table_options(tables):
+    """Canonical consumer-declared JMP (abs,X) dispatch tables; data only."""
+    if type(tables) not in (list, tuple) or not 1 <= len(tables) <= MAX_JUMP_TABLES:
+        raise ValueError(f'Jump tables require one to {MAX_JUMP_TABLES} declarations')
+    result = []
+    for row in tables:
+        _fields(row, {'pc', 'data', 'entries'}, 'jump table')
+        pc = integer(row['pc'], 65535, 'jump table dispatch PC')
+        data = row['data']
+        if type(data) is not list or len(data) != 3 or data[0] != 0x7C:
+            raise ValueError('A jump table dispatch must be the exact three JMP (abs,X) bytes')
+        for value in data: integer(value, 255, 'jump table dispatch byte')
+        result.append(dict(pc=pc, data=list(data), entries=integer(row['entries'], 256, 'jump table entries', 1)))
+    pcs = [row['pc'] for row in result]
+    if pcs != sorted(set(pcs)):
+        raise ValueError('Jump table dispatch PCs must be sorted and unique')
+    return result
+
+
 def _evidence_options(evidence):
     """Canonical executed identities bound to the admitted history they came from."""
     _fields(evidence, {'history_sha256', 'identities'}, 'CD analysis execution evidence')
@@ -281,11 +301,11 @@ def evidence_from_history(history):
     return dict(history_sha256=admitted.index_sha256, identities=[[pc, list(mpr), list(data)] for pc, mpr, data in rows])
 
 
-def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges=None, thunks=None, evidence=None):
+def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges=None, thunks=None, evidence=None, jump_tables=None):
     integer(instruction_limit, 100000, 'CD analysis instruction limit', 1)
     integer(context_limit, 4096, 'CD analysis context limit', 1)
     if analysis_policy is None:
-        if call_depth_limit is not None or data_ranges is not None or vector_ranges is not None or thunks is not None or evidence is not None or instruction_limit != 10000 or context_limit != 256:
+        if call_depth_limit is not None or data_ranges is not None or vector_ranges is not None or thunks is not None or evidence is not None or jump_tables is not None or instruction_limit != 10000 or context_limit != 256:
             raise ValueError('CD traversal options require an explicit analysis policy')
         return None
     if analysis_policy not in (ANALYSIS_POLICY, FAR_CALL_POLICY, VECTOR_POLICY):
@@ -334,6 +354,10 @@ def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instructio
         if analysis_policy not in (FAR_CALL_POLICY, VECTOR_POLICY):
             raise ValueError('Execution evidence requires a stack-value analysis policy')
         result['evidence'] = _evidence_options(evidence)
+    if jump_tables is not None:
+        if analysis_policy not in (FAR_CALL_POLICY, VECTOR_POLICY):
+            raise ValueError('Jump tables require a stack-value analysis policy')
+        result['jump_tables'] = _jump_table_options(jump_tables)
     return result
 
 
@@ -342,10 +366,11 @@ def _admit_analysis(value):
     if type(value) is dict and value.get('policy') == VECTOR_POLICY: fields.add('vector_ranges')
     if type(value) is dict and 'thunks' in value: fields.add('thunks')
     if type(value) is dict and 'evidence' in value: fields.add('evidence')
+    if type(value) is dict and 'jump_tables' in value: fields.add('jump_tables')
     _fields(value, fields, 'CD analysis options')
     result = _analysis_options(value['policy'], value['call_depth_limit'], value['data_ranges'],
                                value['instruction_limit'], value['context_limit'], value.get('vector_ranges'),
-                               value.get('thunks'), value.get('evidence'))
+                               value.get('thunks'), value.get('evidence'), value.get('jump_tables'))
     if result is None or not exact(value, result):
         raise ValueError('CD analysis options must be canonical')
     return result
@@ -461,7 +486,9 @@ def _derive(document, images, store, analysis=None, resident=None):
                     call_depth_limit=analysis['call_depth_limit'],
                     **(dict(vector_jumps=True,is_vector=is_vector,read_vector_byte=read_vector_byte)
                        if analysis['policy']==VECTOR_POLICY else dict(far_calls=True) if analysis['policy']==FAR_CALL_POLICY else {}),
-                    **(dict(thunks=analysis['thunks'], read_byte=read_source_byte) if 'thunks' in analysis else {}),
+                    **(dict(read_byte=read_source_byte) if 'thunks' in analysis or 'jump_tables' in analysis else {}),
+                    **(dict(thunks=analysis['thunks']) if 'thunks' in analysis else {}),
+                    **(dict(jump_tables=analysis['jump_tables']) if 'jump_tables' in analysis else {}),
                     **(dict(evidence=analysis['evidence']['identities']) if 'evidence' in analysis else {}))
                 for row in instructions:
                     union[instruction_key(row)] = row
@@ -605,7 +632,7 @@ def admit(path, source_images, store, snapshot):
 
 def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, call_depth_limit=None,
             data_ranges=None, instruction_limit=10000, context_limit=256, resident_snapshot=None, resident_ranges=None,
-            vector_ranges=None, graph_record='full', thunks=None, evidence_history=None):
+            vector_ranges=None, graph_record='full', thunks=None, evidence_history=None, jump_tables=None):
     """Derive a closed declaration graph from an explicit numeric map and media.
 
     The optional analysis policy binds all traversal options into the declaration.
@@ -623,7 +650,7 @@ def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, 
         raise ValueError('graph_record must be full or digest')
     from .discovery import _directory
     evidence = None if evidence_history is None else evidence_from_history(evidence_history)
-    analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges, thunks, evidence)
+    analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges, thunks, evidence, jump_tables)
     if graph_record == 'digest' and analysis is None:
         raise ValueError('A digest graph record requires a bounded analysis policy')
     resident = None

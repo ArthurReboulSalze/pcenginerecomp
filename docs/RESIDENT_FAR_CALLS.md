@@ -161,6 +161,21 @@ Nothing is inferred from zero-page bank bytes or snapshot RAM. Evidence proves
 that code ran under a mapping; it does not prove every path through it.
 Declarations without evidence are byte-identical to before.
 
+## Declared jump tables
+
+`declare-cd-loads --jump-tables tables.json` (stack-value policies) accepts up to
+256 contracts `{"pc": 16386, "data": [124, 16, 64], "entries": 3}`: the logical
+PC of a `JMP (abs,X)` dispatch, its exact three instruction bytes, and the
+number of two-byte entries in its table at the instruction's base address. At a
+matching dispatch every entry is read from authenticated group or resident bytes
+with per-byte provenance and analyzed under the caller's mapping and stack proof
+(`table_jump` edges, `summary.table_jumps`). Different dispatch bytes stop as
+`jump_table_mismatch`; an unauthenticated table byte stops as
+`jump_table_unproven`. With execution evidence, an entry is followed only if its
+exact target identity executed (`table_target_unevidenced` otherwise), so an
+over-declared entry count cannot introduce unexecuted code. Without a contract
+an indirect jump remains an `indirect_jump` frontier.
+
 ## Qualification
 
 The [authored example](../examples/resident-far-calls/README.md) copies shared

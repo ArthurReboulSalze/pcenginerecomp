@@ -256,6 +256,29 @@ class CdLoadTests(unittest.TestCase):
         self.assertEqual((mixed['declared_only'],mixed['declared_observed_overlap']),(3,1))
         self.assertEqual(mixed['historical_totals'],dict(native_hits=0,interpreted_hits=7,retired_instructions=7))
 
+    def test_feedback_keeps_cd_load_declarations_and_adds_genuine_history(self):
+        from pcerecomp.feedback import prepare_feedback
+        fixture=test_project.ConsumerProjectTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        config=tomllib.loads(fixture.text)
+        recipe=dict(schema=1,format=prepare.FORMAT,name='offline-cd',sdk=dict(revision='0'*40,allow_revision_override=True),
+            module=dict(kind='cd-loads',path=str(self.path)),payload=config['payload'],runtime=config['runtime'],limits=config['limits'],
+            disc=dict(path=str(self.images['disc'])),toc=dict(path=str(self.images['toc'])))
+        recipe['payload']['path']=str(fixture.root/'program.bin')
+        spec=self.root/'consumer.toml';spec.write_text(prepare._toml(recipe),encoding='utf-8')
+        cap=self.root/'actual.json';cap.write_text(json.dumps(capture([observation(0x4000,(0xa9,0x42),MPR,native=0,interpreted=7)])),encoding='utf-8')
+        with patch.object(prepare,'TOOL_ROOT',fixture.tool):
+            with self.assertRaises(ValueError):prepare_feedback(spec,[cap],self.path.parent/'inside')
+            self.assertFalse((self.path.parent/'inside').exists())
+            prepare_feedback(spec,[cap],self.root/'feedback')
+        fed=tomllib.loads((self.root/'feedback/prepare.toml').read_text(encoding='utf-8'))['module']
+        self.assertEqual((fed['kind'],Path(fed['path'])),('cd-loads',self.path))
+        self.assertIn('history_path',fed)
+        checked=project.verify(self.root/'feedback/consumer/project.toml',allow_revision_override=True)
+        manifest=json.loads(Path(checked['files']['module_manifest']).read_text(encoding='utf-8'))
+        self.assertEqual(manifest['declared_roots_format'],cd.FORMAT)
+        self.assertEqual((manifest['declared_instructions'],manifest['observed_instructions']),(4,1))
+        self.assertEqual(manifest['historical_totals']['interpreted_hits'],7)
+
     def test_consumer_preparation_managed_archive_and_generic_reemission_arguments(self):
         fixture=test_project.ConsumerProjectTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
         config=tomllib.loads(fixture.text)

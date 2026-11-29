@@ -16,7 +16,9 @@ def prepare_feedback(recipe,captures,output,*,history_version=2,capacity=1048576
     if type(captures) not in (tuple,list) or not captures:raise ValueError('Feedback requires genuine capture files')
     store=SnapshotStore();store.bind(source,expected_sha256=hashlib.sha256(raw).hexdigest())
     module=spec['module'];kind=module['kind'];module_path=(base/module['path']).resolve()
-    protected=([module_path if module_path.is_dir() else module_path.parent] if kind in ('history','discovery') else
+    # A CD-load declaration directory holds roots.json, its numeric map and any
+    # resident snapshot copy: all of it is compiler input.
+    protected=([module_path if module_path.is_dir() else module_path.parent] if kind in ('history','discovery','cd-loads') else
                [module_path.parent/'epochs'] if kind=='overlay' else [module_path.parent/'declared-sources'] if kind=='declared' else [])
     if any(output.is_relative_to(p) for p in protected):raise ValueError('Feedback cannot modify its original compiler-input namespace')
     for name,table in spec.items():
@@ -27,7 +29,7 @@ def prepare_feedback(recipe,captures,output,*,history_version=2,capacity=1048576
     elif kind=='history':options['baseline_history']=module_path
     elif module.get('history_path'):options['baseline_history']=(base/module['history_path']).resolve()
     output.mkdir();history=compose_history(captures,output/'history',**options)
-    if kind in ('declared','discovery','overlay'):
+    if kind in prepare.DECLARED_KINDS:
         module['path']=str(module_path);module['history_path']=str(history.index_path)
     else:
         module['kind']='history';module['path']=str(history.index_path);module.pop('history_path',None)

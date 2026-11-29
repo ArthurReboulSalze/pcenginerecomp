@@ -22,6 +22,11 @@ MAX_SPEC_BYTES = 1024 * 1024
 TOOL_ROOT = Path(__file__).resolve().parent.parent
 
 
+# Module kinds whose declarations stay the compiler input while an optional
+# observation history is composed alongside. Shared with feedback preparation.
+DECLARED_KINDS = ('declared', 'discovery', 'overlay', 'cd-loads')
+
+
 def _path(base, value, label, *, directory=False):
     if type(value) is not str or not value or '\0' in value:
         raise ValueError('Invalid '+label+' path')
@@ -104,9 +109,9 @@ def _recipe(path):
     module = project._table(spec['module'], {'kind', 'path'},
         {'capacity', 'history_version', 'history_path', 'partition_size', 'partition_layout', 'native_span', 'exclude_ranges','operand_sharing'}, name='module')
     project._choice(module['kind'], ('capture', 'profile', 'history', 'declared', 'discovery', 'overlay', 'cd-loads'), 'module.kind')
-    if module['kind'] not in ('declared', 'discovery', 'overlay', 'cd-loads') and 'history_path' in module:
+    if module['kind'] not in DECLARED_KINDS and 'history_path' in module:
         raise ValueError('module.history_path requires declared roots or discovery')
-    if module['kind'] in ('declared', 'discovery', 'overlay', 'cd-loads'):
+    if module['kind'] in DECLARED_KINDS:
         from .cartridge import PROFILES, HEADERS, ENCODINGS
         boot = spec.get('boot',{})
         if type(boot) is not dict:raise ValueError('Declared boot requires a table')
@@ -185,7 +190,7 @@ def prepare_project(spec_path, output):
     if output.exists() or output.is_symlink() or not output.parent.is_dir():
         raise ValueError('Preparation requires a new directory in an existing parent')
     kind = spec['module']['kind']
-    declared = kind in ('declared', 'discovery', 'overlay', 'cd-loads')
+    declared = kind in DECLARED_KINDS
     source = _path(base, spec['module']['path'], 'module input', directory=kind in ('history', 'discovery'))
     if source.resolve().is_relative_to(output.resolve()):
         raise ValueError('Preparation cannot contain its original input')

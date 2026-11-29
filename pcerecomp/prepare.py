@@ -153,9 +153,13 @@ def _recipe(path):
     runtime = project._table(spec['runtime'],
         {'tier', 'video', 'cd_unknown_status', 'joypad', 'region', 'multitap'},
         {'audio', 'audio_profile', 'audio_rate', 'audio_timing', 'vdc_access',
-         'native_span', 'cd_timing', 'cd_subchannel'}, name='runtime')
+         'native_span', 'cd_timing', 'cd_subchannel', 'recorder_profile'}, name='runtime')
     project._choice(runtime['tier'], ('native', 'hybrid'), 'runtime.tier')
     project._choice(runtime['video'], ('snapshot', 'continuous'), 'runtime.video')
+    boot = spec.get('boot')
+    project._validate_recorder_runtime(runtime,
+        hucard_boot=isinstance(boot,dict) and boot.get('mode')=='hucard-reset',
+        input_script='input_script' in spec)
     limits = project._table(spec['limits'], {'steps', 'ticks', 'wall_seconds'}, name='limits')
     project._integer(limits['steps'], 1, 20000000000, 'steps')
     project._integer(limits['ticks'], 1, (1 << 64)-1, 'ticks')

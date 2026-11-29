@@ -11,6 +11,31 @@ import test_project as _project_tests
 
 
 class HuCardConsumerTests(unittest.TestCase):
+    def test_recorder_profile_requires_complete_recipe_and_binds_checkpoint(self):
+        script = self.root/'authored.pcei'
+        script.write_text('PCE_INPUT 1\n0 0 0 0 0 0\n', encoding='ascii')
+        text = self.text.replace('[runtime]', '[runtime]\nrecorder_profile = "pcehawk-2.3.1"\nvdc_access = "immediate"')
+        text = text.replace('multitap = "off"', 'multitap = "on"')
+        text += '\n[input_script]\npath = "authored.pcei"\nsha256 = "'+project.sha256(script)+'"\n'
+        self.descriptor.write_text(text)
+        with self.assertRaisesRegex(ValueError,'regenerated recorder-capable'):self.verify()
+        from pcerecomp.emitter import _recorder_profile_contract
+        manifest_path=self.root/'module.json';old_sha=project.sha256(manifest_path)
+        manifest=json.loads(manifest_path.read_bytes());manifest['recorder_profile']=_recorder_profile_contract()
+        manifest_path.write_text(json.dumps(manifest))
+        text=text.replace(old_sha,project.sha256(manifest_path));self.descriptor.write_text(text)
+        checked=self.verify()
+        args=project.command_for(checked, self.root/'runner.exe')
+        self.assertEqual(args[args.index('--recorder-profile')+1], 'pcehawk-2.3.1')
+        selected=project.checkpoint_context(checked)
+        self.descriptor.write_text(text.replace('recorder_profile = "pcehawk-2.3.1"','recorder_profile = "hardware"'))
+        self.assertNotEqual(project.checkpoint_context(self.verify()), selected)
+        for old, new in (('vdc_access = "immediate"','vdc_access = "queued"'),
+                         ('multitap = "on"','multitap = "off"'), ('joypad = 2','joypad = 6'),
+                         ('video = "continuous"','video = "snapshot"')):
+            self.descriptor.write_text(text.replace(old,new))
+            with self.subTest(old=old), self.assertRaises(ValueError):self.verify()
+
     def setUp(self):
         self.fixture = _project_tests.ConsumerProjectTests('runTest')
         self.fixture.setUp()

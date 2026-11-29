@@ -222,7 +222,9 @@ class LegacyObservedByteCompatibilityTests(unittest.TestCase):
             'module_m00000000000000ff_pe000.cpp':'e9f35f88a8d643de958d91f5101ec184ec45d0b23b06f5b2bd9cec7b8487f068',
             'module_m000000000000f8ff_pe000.cpp':'382a14de25fb59a0000c9c76be868b84b44ec514411fab2d5a49244304572df4',
             'module_m200000000000f8ff_p2200.cpp':'c7e70fd5d5bf337b61f84c040424b602efe4b89298acfbcc6f7c45be9b55229e',
-            'module_m200000000000f8ff_pe000.cpp':'f85c0410c10162bcdc35ac171efe4de23b01c1b5f16e172544bce1db40f4cf54',
+            # The only block-transfer unit: re-pinned for the runtime-selected
+            # recorder branch (direct-recorder-block-v1). All other bytes unchanged.
+            'module_m200000000000f8ff_pe000.cpp':'698a7fb6ee25dd85fe102c0284e6a6849b2dcadbd52c900bf8c68a847f98a140',
             'module_m400000000000f8ff_pe000.cpp':'b5b97e45a83b2d8422b633d9742f59776a8acc11eaaf0dd9de5154fce8b53efa',
         }
         with tempfile.TemporaryDirectory() as directory:

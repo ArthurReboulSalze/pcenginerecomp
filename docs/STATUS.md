@@ -1,4 +1,77 @@
-# Current status — 28 November 2026
+# Current status — 29 November 2026
+
+## Native Ninja Spirit TAS replay under the recorder profile
+
+The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its
+ending as generated native code in a freshly prepared, audited consumer, using the
+`pcehawk-2.3.1` recorder profile. Original 31,776 movie frames plus 600 neutral
+frames, no input-row shifts or ROM edits:
+
+| Run | Native | Interpreted | Guard misses | Source identities |
+| --- | ---: | ---: | ---: | ---: |
+| Interpreter reference | 0 | 711,728,215 | — | 71,447 |
+| Native full movie | 711,728,215 | 0 | 0 | 71,447 |
+| Fork from frame 21,400, native (600 frames) | 14,152,868 | 0 | 0 | 15,439 |
+| Same fork, native repeat | 14,152,868 | 0 | 0 | 15,439 |
+| Same fork, interpreter | 0 | 14,152,868 | — | 15,439 |
+
+The native full-movie ledger equals the reference ledger, and every host status
+field matches at seven boundaries apart from the tier and its two step counters.
+Endpoint WRAM and RGB are byte-identical at frames 31,776 and 32,376. The fork's
+native and repeat checkpoints are byte-identical, and its typed native/interpreter
+HOST/CORE comparison is equal with only the four tier counters projected. The ending
+image matches the original BizHawk 2.3.1 core under the documented viewport
+projection; the movie-end frame's 59-pixel difference and the earlier stack-byte
+WRAM differences remain, so this is gameplay and ending synchronization rather than
+whole-state parity. See [TAS synchronization](TAS_SYNCHRONIZATION.md).
+
+The batch also fixes native catalogue admission for the recorder-profile emitter:
+its new source hash had not been registered, so every catalogue refused it and
+rejected the manifest's `recorder_profile` field. The full gate passes 3,088 Python
+tests and the native suite. All runs are headless; Ys III is untouched.
+
+
+## Isolated beam search and per-frame checks
+
+The [beam controller](BEAM_SEARCH.md) ranks input-only alternatives by
+consumer-declared integer observations, retains a bounded frontier, and extends
+selected states. New opt-in paused headless TCP commands evaluate several
+candidates from immutable in-memory CORE handles, with initial and per-frame
+RAM checks. Both candidate and operation deadlines are enforced at settled
+instruction boundaries. Speculative execution never adopts a clone into the
+live game. Failed partial batches retain raw diagnostics and incomplete-work
+labels; they cannot become qualified goals.
+
+Offscreen tests exercise 27 branches across Bomberman '94, Street Fighter II'
+Champion Edition and Ninja Spirit: 135 speculative frames and 3,345,918 fresh
+interpreted instructions, zero native instructions. All three live checkpoint
+payloads remain unchanged. These are short source-bound reference discovery
+tests, not gameplay completion or external TAS synchronization.
+
+An authored emitted-code fixture separately exercises native/reference/repeat
+TCP candidates, exact endpoint CORE comparison under the four-tier-counter
+policy, and unchanged complete live checkpoint files. Controller/adapter tests
+cover transient violations, malformed and incomplete evidence, cleanup failures,
+six-button input masks, and distinct imported versus fresh work. The branch
+kernel also tests pending nonzero filtered PCM and deterministic wall deadlines.
+
+The experimental PCEHawk 2.3.1 recorder profile combines source-observed
+block-port waits, sprite-status behavior, VBlank phases, IRQ polling and live P1
+reads while preserving the existing default timing.
+It is included in consumer/checkpoint identities; authored TCP checkpoint suffix
+tests match complete HOST/CORE bytes and reject cross-profile restores. This
+profile has explicit unsupported-case guards and its own CORE schema 2; ordinary
+hardware CORE schema 1 and module ABI 29 remain unchanged. A frozen private
+prototype reproduces the complete original Ninja Spirit movie plus 600 neutral
+frames: all 31,882 observed game-update CPU registers/full MPR and frame cadence agree,
+and the ending image matches after the documented viewport projection. Public
+runtime/native qualification remains a separate verification step. Independent
+raw checks find 22 of 31 selected full WRAM samples identical; the other nine
+contain 23 differing stack bytes total. The movie-end image differs by 59 pixels
+in a small region, while the ending image is identical. Those strict comparisons
+remain failed; this is gameplay/input synchronization, not whole-state or
+every-pixel equivalence with the historical emulator. Ys III
+remains untouched.
 
 ## Checkpoint/TAS replay discovery
 
@@ -76,8 +149,9 @@ payload avoids per-frame file overhead. A separate private 260-observation
 comparison at a common source-bound instruction correctly locates a known
 four-byte projection mismatch at observation 199. This validates the diagnostic
 on real independent-core observations; it is explicitly a failed synchronization
-comparison, not whole-state parity or a successful TAS run. Recorder profiles
-remain metadata/contracts rather than automatically applied compatibility modes.
+comparison, not whole-state parity or a successful TAS run. At that verification
+stage, recorder profiles were metadata/contracts; the limited runtime profile
+described above was added afterward.
 
 The completed full gate passes 3,032 Python tests and the 94-executable /
 four-DLL native suite with unchanged source and binary closure. That full gate

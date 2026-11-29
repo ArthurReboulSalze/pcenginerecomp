@@ -8,6 +8,16 @@ unqualified.
 
 ## Checkpoint-seeded replay discovery
 
+The optional [beam controller](BEAM_SEARCH.md) ranks bounded input-only branches
+from process-local immutable CORE handles. A paused headless host authenticates
+its inputs, decodes a separate machine per candidate, and samples consumer RAM
+predicates at the initial state and each settled completed video frame. It
+checks the live complete CORE/typed HOST before and after evaluation. Only a
+fully constructed bounded reply commits new handles; no clone is adopted into
+the live host. A selected route requires separate ordinary replay qualification.
+Inputs/media and immutable provider configuration remain bound to the original
+package. Frame skips and indivisible deadline overruns retain failed diagnostics.
+
 The [replay controller](CHECKPOINT_REPLAY.md) builds a same-package checkpoint
 bank along a source-bound input recording, then keeps one fresh headless host
 per random/recorded-segment trial. An additive paused schema-2 identity page
@@ -20,6 +30,16 @@ CPU semantics, native lowering or ABI 29 encoding changed; new runtime source
 identities still require fresh packages and own states.
 
 ## Coverage interchange and input discovery
+
+The optional [historical recorder profile](TAS_SYNCHRONIZATION.md) keeps its
+device/input configuration immutable and source-bound. Its frame-latched VBlank
+display start is mutable guest state: only that profile uses inner CORE schema 2
+with an explicit profile tag/latch extension. Default hardware remains schema 1
+byte-for-byte, with module ABI 29 unchanged. Instruction-local IRQ sampling
+temporaries must be consumed before a checkpoint; typed decode rejects invalid
+profile/controller configuration and cross-profile CORE versions. Unsupported
+recorder I/O and interrupt prologues stop explicitly. Native and interpreted
+operations use the same qualified boundary and device helpers.
 
 An advisory [coverage atlas](COVERAGE_ATLAS.md) binds an exact raw source hash
 and size to reported classifications, lineage and complete PC/MPR/byte identities.

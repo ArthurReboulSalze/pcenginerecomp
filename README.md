@@ -32,7 +32,7 @@ finished-port quality still depend on the game and the work done in its port.
 | **Presentation** | Square pixels, integer/fractional scaling, fullscreen, configurable shaders and reusable widescreen/ultrawide renderer hooks. |
 | **Controls** | Five-player keyboard/gamepad profiles, remapping and configurable deadzones. |
 | **Gameplay extensions** | Optional consumer-owned C++ adapters, structured initial settings, source-qualified events, transactional edits and checkpoint-bound state. |
-| **Development tools** | TCP input, screenshots and frame stepping, sparse scripted routes, request profiling, exact-build checkpoints, audited native-module continuation, interpreter reference runs and bus traces. |
+| **Development tools** | TCP input, screenshots and frame stepping, checkpoint/TAS replay, goal-directed beam search, batched isolated input branches, per-frame checks, request profiling, exact-build checkpoints, interpreter reference runs and bus traces. |
 
 The compiler emits translated operations. The shared runtime supplies console
 video, audio, CD and timing services. Native-only execution stops at uncovered
@@ -98,6 +98,14 @@ choices from same-build checkpoints in fresh headless processes. Durable claims,
 revalidated receipts and a saved frontier let discovery continue after an
 interruption. The [authored example](examples/coverage-explorer/README.md)
 combines exploration, native/reference checks and atlas export without a ROM.
+
+[Goal-directed beam search](docs/BEAM_SEARCH.md) tests several input choices in
+one TCP request, keeps the best candidates, and extends them from isolated
+in-memory states. Ports supply their own progress scores and safety checks;
+checks run at the initial state and every completed frame. Trying branches
+leaves the paused live game untouched. Reports keep discarded work, selected
+inputs and imported checkpoint work separate. Search results still need a normal
+forward replay and native/reference verification.
 The [input-driven RAM example](examples/input-branches/README.md) follows two
 levels of real button choices, discovers guest-written code variants, builds
 them natively and compares every fork against its own interpreter reference.
@@ -110,6 +118,15 @@ digest and retains provenance; it does not import foreign savestates or certify
 TAS synchronization. All sweeps run in isolated headless hosts. See
 [external TAS synchronization](docs/TAS_SYNCHRONIZATION.md) for recorder settings,
 independent state comparison and the current replay limitations.
+
+An opt-in `pcehawk-2.3.1` recorder profile reproduces the timing of the
+emulator a published movie was recorded on. With it, the complete
+[Ninja Spirit TAS](https://tasvideos.org/6450S) (31,776 movie frames plus 600 neutral
+frames) plays to its ending entirely as generated native code: 711,728,215 native
+instructions, zero interpreted, zero guard misses, with the ending image matching
+the original recording emulator. This is gameplay and ending synchronization, not
+whole-state parity with that emulator; the measured limits are in
+[TAS synchronization](docs/TAS_SYNCHRONIZATION.md).
 
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The

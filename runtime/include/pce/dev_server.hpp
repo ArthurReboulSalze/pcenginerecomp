@@ -19,6 +19,9 @@ struct DevSnapshot {
   // Trusted host-produced JSON object, never guest or client text.
   std::function<std::string()> status;
   std::function<void()> apply_input;
+  // Pure host preflight before any remote mask is committed. Rejection must
+  // leave both server input masks and guest input snapshots unchanged.
+  std::function<void(const std::array<std::uint16_t,5>&)> validate_input;
   // Host-owned opt-in policy selection, only from a quiescent remote pause.
   // The callback validates the first-dispatch boundary; later calls retain it.
   std::function<void()> reference_frames;
@@ -29,6 +32,9 @@ struct DevSnapshot {
   std::function<void(const std::vector<std::uint8_t>&,
                      const std::vector<std::uint8_t>&)> write_cpu;
   std::function<std::string(const std::string&)> save_checkpoint, load_checkpoint;
+  std::function<std::string()> branch_seed;
+  std::function<std::string(const std::string&,const std::vector<std::uint8_t>&)> branch_batch;
+  std::function<std::string(const std::string&)> branch_drop;
   // Paused, stored retired-source observations only; no source bytes or peeks.
   std::function<std::string()> capture_summary;
   // Stored bus observer counters only; never peeks or steps guest state.

@@ -12,6 +12,33 @@ from pcerecomp.observations import compose_observation_profile
 
 
 class ConsumerPreparationTests(unittest.TestCase):
+    def test_recorder_profile_prepares_and_admits_the_same_explicit_contract(self):
+        card=self.root/'authored.pce'
+        image=bytearray([0xEA]*8192);image[8190:]=b'\x00\xE0';card.write_bytes(image)
+        script=self.root/'authored.pcei';script.write_bytes(b'PCE_INPUT 1\n')
+        capture=json.loads(self.capture.read_bytes())
+        capture['observations']=[dict(pc=0xE000,mpr=[0]*8,physical=[0],data=[0xEA],native_hits=0,interpreted_hits=1)]
+        self.capture.write_text(json.dumps(capture))
+        spec=copy.deepcopy(self.spec);spec.pop('payload')
+        spec.update(boot=dict(mode='hucard-reset',profile='base',header='none',encoding='linear'),
+                    cartridge=dict(path=card.name),input_script=dict(path=script.name))
+        spec['runtime'].update(video='continuous',multitap='on',vdc_access='immediate',recorder_profile='pcehawk-2.3.1')
+        output=self.root/'recorded'
+        prepared=prepare.prepare_project(self.recipe(spec),output)
+        self.assertTrue(prepared['prepared'])
+        admitted=project.verify(output/'project.toml')
+        self.assertEqual(admitted['config']['runtime']['recorder_profile'],'pcehawk-2.3.1')
+        command=project.command_for(admitted,self.root/'runner')
+        self.assertEqual(command[command.index('--recorder-profile')+1],'pcehawk-2.3.1')
+        for key,value in (('recorder_profile','invented'),('vdc_access','queued'),('joypad',6),('multitap','off')):
+            bad=copy.deepcopy(spec);bad['runtime'][key]=value
+            dest=self.root/('invalid-'+key)
+            with self.subTest(key=key),self.assertRaises(ValueError):prepare.prepare_project(self.recipe(bad),dest)
+            self.assertFalse(dest.exists())
+        bad=copy.deepcopy(spec);bad.pop('input_script')
+        with self.assertRaises(ValueError):prepare.prepare_project(self.recipe(bad),self.root/'missing-script')
+        self.assertFalse((self.root/'missing-script').exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

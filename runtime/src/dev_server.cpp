@@ -398,17 +398,22 @@ struct DevServer::Impl {
         const auto mask = integer("mask", 0, true), port = integer("port", 0);
         if (mask > 0xfff || port > 4)
           throw std::runtime_error("input mask or port out of range");
-        input[port] = static_cast<std::uint16_t>(mask);
+        auto candidate=input;candidate[port]=static_cast<std::uint16_t>(mask);
+        if(snapshot.validate_input)snapshot.validate_input(candidate);
+        input=candidate;
         if(snapshot.apply_input) snapshot.apply_input();
       } else if (cmd == "clear_input") {
         fields({"port"});
+        auto candidate=input;
         if (args.contains("port")) {
           const auto port = integer("port", 0);
           if (port > 4)
             throw std::runtime_error("input port out of range");
-          input[port] = 0;
+          candidate[port] = 0;
         } else
-          input.fill(0);
+          candidate.fill(0);
+        if(snapshot.validate_input)snapshot.validate_input(candidate);
+        input=candidate;
         if(snapshot.apply_input) snapshot.apply_input();
       } else if (cmd == "resize_window") {
         fields({"width","height"});
@@ -505,6 +510,23 @@ struct DevServer::Impl {
         stepping = true;
         target_frame = snapshot.frame + count;
         result = "\"target_frame\":" + std::to_string(target_frame);
+      } else if (cmd == "branch_seed" || cmd == "branch_batch" || cmd == "branch_drop") {
+        if(instruction_window.active() || !is_paused(snapshot.frame) || snapshot.local_paused)
+          throw std::runtime_error("branch evaluation requires a quiescent remote pause");
+        if(cmd=="branch_seed") {
+          fields({});if(!snapshot.branch_seed)throw std::runtime_error("branch evaluation requires explicit host opt-in");
+          result="\"branch\":"+snapshot.branch_seed();
+        }else if(cmd=="branch_drop") {
+          fields({"handle"});if(!snapshot.branch_drop)throw std::runtime_error("branch evaluation requires explicit host opt-in");
+          result="\"branch\":"+snapshot.branch_drop(string("handle","",true));
+        }else {
+          fields({"handle","payload"});if(!snapshot.branch_batch)throw std::runtime_error("branch evaluation requires explicit host opt-in");
+          auto payload=decode_hex(string("payload","",true));
+          if(payload.size()>3000)throw std::runtime_error("branch payload exceeds 3000 bytes");
+          result="\"branch\":"+snapshot.branch_batch(string("handle","",true),payload);
+        }
+        // Synchronous bounded clone work does not count as idle socket time.
+        idle=Clock::now();request_started=idle;
       } else if (cmd == "save_checkpoint" || cmd == "load_checkpoint") {
         fields({"name"});
         if (instruction_window.active() || ((!snapshot.local_paused && !paused) || (stepping && snapshot.frame < target_frame)))
@@ -638,6 +660,7 @@ struct DevServer::Impl {
       result += '}';
       respond(std::move(result));
     } catch (const std::exception &e) {
+      idle=Clock::now();request_started=idle;
       respond("{\"id\":" + id + ",\"ok\":false,\"error\":" + quote(e.what()) +
               "}");
     }

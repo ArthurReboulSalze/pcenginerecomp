@@ -11,6 +11,10 @@ def _bus_trace_contract():
     return dict(schema=1, profile='software-access-callback-v1', code_fetch='separate-v1')
 
 
+def _recorder_profile_contract():
+    return dict(schema=1, profile='pcehawk-2.3.1', protocol='direct-recorder-block-v1')
+
+
 def body(ins: dict, immediate=None) -> tuple[str, str]:
     op, *args = ins["data"]
     lo = args[0] if args else 0
@@ -29,19 +33,21 @@ def body(ins: dict, immediate=None) -> tuple[str, str]:
                 "s.pc=static_cast<std::uint16_t>(low|(unsigned(high)<<8));")
         next_pc, cycles = None, "8"
     elif op in BLOCK_OPCODES:
-        # Latch the operation, but fetch operands after genuine stack writes.
+        # Hardware fetches operands after the YAX stack save. The explicit
+        # recorder profile omits that save and permits empty zero encodings.
         # This is direct generated execution, not an interpreter call.
-        code = "s.p &= ~T; push(bus,s,s.y); push(bus,s,s.a); push(bus,s,s.x); "
+        code = (f"bus.validate_recorder_block(s,{op}); const bool recorder=bus.recorder_profile==RecorderProfile::pcehawk_2_3_1; "
+                "s.p &= ~T; if(!recorder) { push(bus,s,s.y); push(bus,s,s.a); push(bus,s,s.x); } ")
         for index, name in enumerate(("source", "destination", "encoded_length")):
             address = (ins["pc"] + 1 + 2*index) & 65535
             code += f"auto {name}_lo=bus.fetch_code(s,{address}); auto {name}_hi=bus.fetch_code(s,{(address+1)&65535}); "
             code += f"std::uint16_t {name}=static_cast<std::uint16_t>({name}_lo|(unsigned({name}_hi)<<8)); "
-        code += "unsigned length=encoded_length ? encoded_length:65536; bus.clock_cpu(s,14); "
+        code += "unsigned length=encoded_length ? encoded_length:(recorder?0:65536); bus.clock_cpu(s,14); "
         code += "for(unsigned i=0;i<length;++i) { auto value=bus.read_block(s,source); auto remaining=bus.write_block_timed(s,destination,value,6); "
         code += {0x73: "++source; ++destination;", 0xC3: "--source; --destination;", 0xD3: "++source;",
                  0xE3: "++source; destination=static_cast<std::uint16_t>(destination+(i%2 ? -1:1));",
                  0xF3: "source=static_cast<std::uint16_t>(source+(i%2 ? -1:1)); ++destination;"}[op]
-        code += " bus.clock_cpu(s,remaining); } s.x=pop(bus,s); s.a=pop(bus,s); s.y=pop(bus,s); bus.clock_cpu(s,3); "
+        code += " bus.clock_cpu(s,remaining); } if(!recorder) { s.x=pop(bus,s); s.a=pop(bus,s); s.y=pop(bus,s); } bus.clock_cpu(s,3); "
         code += "++s.native_block_steps; s.block_bytes+=length;"
         cycles = "0" # Clocks progressed inside the operation; retire it once.
     elif op in DATA_OPCODES:
@@ -216,7 +222,7 @@ def emit(analysis: dict, output: Path):
     lines += ['default: return Exit::miss;', '}', '}', '} // namespace pce', '']
     path.write_text("\n".join(lines), encoding="utf-8")
     manifest = {"schema": 1, "runtime_abi": ABI, "snapshot_sha256": analysis["snapshot_sha256"],
-                "bus_trace": _bus_trace_contract(),
+                "bus_trace": _bus_trace_contract(), "recorder_profile": _recorder_profile_contract(),
                 "native_instructions_emitted": count, "execution_evidence": False,
                 "guards": ["full_mpr_snapshot", "exact_source_bytes_per_instruction", "instruction_deadline"],
                 "unsupported_policy": "return to dispatcher, then bounded interpreter or explicit trap"}
@@ -308,7 +314,7 @@ def _emit_context_analysis(analysis: dict, output: Path):
     lines += ['default: return Exit::miss;', '}', '}', '} // namespace pce', '']
     path.write_text('\n'.join(lines), encoding='utf-8')
     manifest = dict(schema=1, runtime_abi=ABI, analysis_schema=2,
-                    bus_trace=_bus_trace_contract(),
+                    bus_trace=_bus_trace_contract(), recorder_profile=_recorder_profile_contract(),
                     analysis_policy='proven_mpr_constants',
                     snapshot_sha256=analysis['snapshot_sha256'],
                     native_instructions_emitted=count, mapping_contexts=len(groups),
@@ -706,6 +712,7 @@ def _emit_observations(instructions, output, provenance, accounting, extra, excl
     manifest = {
         'schema': 1, 'runtime_abi': ABI, **provenance,
         'bus_trace': _bus_trace_contract(),
+        'recorder_profile': _recorder_profile_contract(),
         'translation_units': identities(translation_units), 'generated_headers': identities(headers),
         'partition_size': partition_size, 'partitioned': partitioned,
         'dispatch_strategy': 'full_mpr_pc_opcode_operand_key',

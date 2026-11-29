@@ -11,7 +11,7 @@ from .snapshots import SnapshotStore
 
 _POLICY_FIELDS = (
     'runtime_abi', 'dispatch_strategy', 'guards', 'unsupported_policy',
-    'excluded_physical_ranges', 'bus_trace', 'native_span', 'operand_sharing',
+    'excluded_physical_ranges', 'bus_trace', 'recorder_profile', 'native_span', 'operand_sharing',
     'partition_size', 'partitioned', 'partition_layout', 'pc_bucket_size',
     'partition_identity',
 )

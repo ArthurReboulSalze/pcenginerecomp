@@ -79,7 +79,17 @@ _DECLARED_EMITTER_SOURCES = _DECLARED_EMITTER_SOURCES | {_CD_LOADS_EMITTER_SHA}
 _SOURCE_SET_EMITTER_SOURCES = _SOURCE_SET_EMITTER_SOURCES | {_CD_LOADS_EMITTER_SHA}
 _OVERLAY_EMITTER_SOURCES = _OVERLAY_EMITTER_SOURCES | {_CD_LOADS_EMITTER_SHA}
 _CD_LOADS_EMITTER_SOURCES = frozenset({_CD_LOADS_EMITTER_SHA})
+# The recorder-profile emitter adds a manifest capability declaration and a
+# runtime-selected historical branch inside block-transfer bodies. Opcode and
+# identity membership, declared/source-set/overlay/CD selection are unchanged.
+_RECORDER_EMITTER_SHA = '6639ac54f853b965e0d4b60d8f60f212f8a7e50d0af94a0ee35c3803a96e24df'
+_EMITTER_SOURCES[_RECORDER_EMITTER_SHA] = 'observed-abi29-separated-fetch-v1'
+_DECLARED_EMITTER_SOURCES = _DECLARED_EMITTER_SOURCES | {_RECORDER_EMITTER_SHA}
+_SOURCE_SET_EMITTER_SOURCES = _SOURCE_SET_EMITTER_SOURCES | {_RECORDER_EMITTER_SHA}
+_OVERLAY_EMITTER_SOURCES = _OVERLAY_EMITTER_SOURCES | {_RECORDER_EMITTER_SHA}
+_CD_LOADS_EMITTER_SOURCES = _CD_LOADS_EMITTER_SOURCES | {_RECORDER_EMITTER_SHA}
 _BUS_TRACE_CONTRACT = dict(schema=1, profile='software-access-callback-v1', code_fetch='separate-v1')
+_RECORDER_PROFILE_CONTRACT = dict(schema=1, profile='pcehawk-2.3.1', protocol='direct-recorder-block-v1')
 _NATIVE_SHA = '6951ccf25b9c079dad86a31f937af81afadae0e28add5e7635da58ca9934e6fd'
 _GUARDS = ['full_mpr_snapshot', 'exact_source_bytes_per_instruction', 'instruction_deadline']
 _POLICY = 'return to dispatcher, then bounded interpreter or explicit trap'
@@ -395,6 +405,8 @@ def load_native_catalog(manifest_path, observations_path, *, image_path=None,
         _expect(manifest, 'bus_trace', _BUS_TRACE_CONTRACT)
         emission_contract = dict(name='observed-abi29-separated-fetch-v1',
                                  bus_trace=dict(_BUS_TRACE_CONTRACT))
+    if 'recorder_profile' in manifest:
+        _expect(manifest, 'recorder_profile', _RECORDER_PROFILE_CONTRACT)
     _expect(manifest, 'execution_evidence', False)
     _expect(manifest, 'dispatch_strategy', 'full_mpr_pc_opcode_operand_key')
     _expect(manifest, 'guards', _GUARDS)
@@ -491,7 +503,7 @@ def load_native_catalog(manifest_path, observations_path, *, image_path=None,
         'excluded_observations', 'excluded_retired_hits', 'unsupported_observations',
         'guards', 'unsupported_policy', 'scope'}
     optional = {'partition_layout', 'pc_bucket_size', 'partition_identity', 'unshared_partition_count', 'shared_part_count',
-                'native_span', 'native_span_translated_body_count', 'bus_trace','operand_sharing'}
+                'native_span', 'native_span_translated_body_count', 'bus_trace','operand_sharing','recorder_profile'}
     if set(manifest) - base_fields - optional - {field} - accounting.keys():
         raise ValueError('Unsupported observed module manifest fields')
     if type(manifest.get('scope')) is not str or len(manifest['scope']) > 4096:
@@ -559,6 +571,8 @@ def _load_declared_catalog(files, native, selection_source, manifest_path, manif
     if abi != 29 or image_path is None and source_images is None and not overlay:
         raise ValueError('Declared roots require ABI29 and an explicit source image')
     _expect(manifest, 'bus_trace', _BUS_TRACE_CONTRACT)
+    if 'recorder_profile' in manifest:
+        _expect(manifest, 'recorder_profile', _RECORDER_PROFILE_CONTRACT)
     if selection_source['emitter_sha256'] not in _DECLARED_EMITTER_SOURCES:
         raise ValueError('Declared roots require the reviewed declared emitter selection')
     selection_source = selection_source | {'emitter_contract': _DECLARED_EMITTER_CONTRACT}
@@ -664,7 +678,7 @@ def _load_declared_catalog(files, native, selection_source, manifest_path, manif
         'excluded_observations', 'excluded_retired_hits', 'unsupported_observations',
         'guards', 'unsupported_policy', 'scope'}
     optional = {'partition_layout', 'pc_bucket_size', 'partition_identity', 'unshared_partition_count', 'shared_part_count',
-                'native_span', 'native_span_translated_body_count', 'bus_trace','operand_sharing'}
+                'native_span', 'native_span_translated_body_count', 'bus_trace','operand_sharing','recorder_profile'}
     allowed = base_fields | optional | set(compilation.provenance) | set(compilation.accounting) | set(counts)
     if set(manifest)-allowed:
         raise ValueError('Unsupported declared module manifest fields')

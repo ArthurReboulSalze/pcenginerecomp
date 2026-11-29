@@ -21,12 +21,56 @@ to a disconnected port. A frame number alone does not identify the same CPU or
 device boundary in different cores.
 
 The importer retains this metadata but does not apply a foreign hardware model.
-The current runtime has no qualified historical PCEHawk compatibility profile.
+An experimental `runtime.recorder_profile = "pcehawk-2.3.1"` profile (host flag
+`--recorder-profile pcehawk-2.3.1`) applies a bounded historical recorder
+configuration. It requires HuCard reset, a bound
+input script, continuous video, explicit immediate VDC accesses, two-button
+controllers and multitap on. The default `hardware` path retains its existing
+timing. [Original WriteVDC/ReadVDC source](https://github.com/TASEmulators/BizHawk/blob/3b4d82defba557bc2c2988d3b03fa77b2b40e4ac/BizHawk.Emulation.Cores/Consoles/PC%20Engine/VDC.cs#L109-L111)
+provides the one-cycle block-port expectation; matching that old core is separate from establishing
+physical hardware accuracy. This is a limited compatibility profile, not an
+implementation of every historical recorder quirk or a full-movie sync promise.
 Do not call input-only BK2 support a promise to reproduce every BizHawk movie.
-An explicit future compatibility profile must bind every effective setting to
+An explicit compatibility profile must bind every effective setting to
 the consumer's build/checkpoint identity, preserve the normal reference path,
 and describe its limits. Environment variables outside that identity are
 insufficient for repeatable checkpoint continuation.
+
+The selected profile is immutable configured state, included in the host's
+checkpoint identity and consumer runtime recipe. Its explicit knobs are:
+
+- One-cycle immediate VDC block-port waits; no sprite collision/overflow status.
+- VBlank status/IRQ phases at 237/243 master ticks and a frame-latched display start.
+- Historical IRQ1-before-timer priority and retirement-boundary polling using the
+  pre-instruction I/mask values. Normal RCR and speed-switch timing stay in use.
+- Live reads of standard P1. P2 through P5 are unplugged; nonzero initial,
+  scripted, restored or remote masks for those ports refuse. Modern controller
+  write/reset behavior remains in use.
+- Historical block transfers retain A/X/Y without the hardware-mode stack
+  saves, and an encoded zero length transfers zero bytes in 17 cycles. Both
+  execution paths perform the translated transfer operations directly.
+
+This is a tested subset, not a complete copy of the old emulator. Block reads
+from PSG/timer/input/IRQ ports and block writes to the IRQ mask are unsupported.
+Block writes that overwrite the current opcode, including backing-memory
+aliases, also refuse: the old recorder's opcode refetch microsteps are unmodeled.
+Interrupt vectors and first handler opcodes must be in immutable ROM; the
+prologue must begin with PHA, PHX, PHY or NOP and use a RAM stack. These guards
+bound the old recorder's different entry-clock/microstep behavior. Other cases
+stop explicitly instead of silently using guessed compatibility semantics.
+
+Legacy profile CORE schema 2 adds a profile tag and the mutable frame-latched
+display start after the ordinary guest/audio body. Typed decode validates both
+and the configured controller/VDC contract, rejects unfinished instructions,
+and refuses cross-profile state. Ordinary hardware CORE schema 1 bytes and
+module ABI 29 remain unchanged. Outer checkpoint-file schemas are independent
+of this inner CORE version; no foreign emulator state is imported.
+
+Native modules must declare the current `direct-recorder-block-v1` capability.
+The preparer emits it, Python/CMake validate it, and hosts refuse recorder mode
+for older modules until they are regenerated. Hardware mode still accepts older
+compatible modules. Audited build/continuation checks retain complete generated
+byte comparisons; a capability declaration alone is not execution evidence.
 
 For example, historical cores differ in speed-switch accounting, queued VRAM
 accesses, IRQ timing and controller reads. Making a hardware-oriented default
@@ -137,13 +181,35 @@ Our comparisons must state exactly which raw domains and phase they checked.
 ## Ninja Spirit investigation
 
 The imported USA movie's exact ROM binding and all input frames are verified.
-Both the toolkit interpreter and its generated native code execute the input
-stream, but the observed playthrough diverges from the original recording core.
-The initial visible demonstration was therefore premature. A native instruction
-count does not qualify it as a working TAS replay.
+Without a recorder profile, both the toolkit interpreter and its generated native
+code execute the input stream but diverge from the original recording core, and an
+early visible demonstration was premature. Input order and a simple one-frame
+shift did not explain it; the cause was recorder-specific CPU, device and input
+timing.
 
-The independent original-core baseline and dense, read-only observations are
-retained privately. Input order and a simple one-frame shift do not explain the
-failure. Timing/controller controls improve some early differences without
-closing the later gameplay divergence. This remains an open synchronization
-investigation; there is no completed-TAS or game-completion claim.
+With `pcehawk-2.3.1` selected, the original 31,776 movie frames plus 600 neutral
+frames now replay through the ending in a freshly prepared, audited consumer:
+
+- Interpreter reference: 711,728,215 interpreted instructions, zero native,
+  71,447 complete source identities, natural quit.
+- Generated native code from that capture: 711,728,215 native instructions, zero
+  interpreted, zero guard misses, the identical 71,447-identity source-hit ledger,
+  and every host status field equal to the reference at seven boundaries (frames
+  1,700 to 32,376) apart from the execution tier and its two step counters. Full
+  WRAM and guest RGB are byte-identical at the movie end and the ending.
+- From the frame-21,400 native checkpoint, 600 frames across the frame-21,697
+  timing race: native and repeat checkpoints are byte-identical; native, repeat
+  and interpreter source-hit ledgers agree (15,439 identities, 14,152,868
+  instructions each); the typed native/interpreter HOST/CORE comparison is equal
+  with only the four tier counters projected.
+- Against the original BizHawk 2.3.1 core: the ending image matches exactly under
+  the source-determined viewport projection (toolkit 352x242 cropped to rows
+  4..237 equals the original 352x234). An earlier private profile run matched all
+  31,882 observed game-update CPU register/full-MPR samples and frame cadence.
+
+The strict raw comparisons against the original core still fail and are retained:
+the movie-end frame differs by 59 pixels in a small region, and an earlier private
+audit of the profile found nine of 31 sampled full WRAM snapshots containing 23
+differing stack bytes in total. Claim
+gameplay, cadence and ending synchronization, not all-RAM, all-pixel or core
+parity. The movie, ROM, captures and generated code stay private.

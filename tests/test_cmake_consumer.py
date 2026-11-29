@@ -18,6 +18,41 @@ COMPILER = shutil.which("clang++") or shutil.which("g++")
 @unittest.skipUnless(shutil.which("cmake") and shutil.which("ninja") and COMPILER,
                      "CMake/Ninja/C++ compiler required for embedding configure check")
 class CMakeConsumerTests(unittest.TestCase):
+    def test_recorder_capability_is_checked_and_propagated(self):
+        from pcerecomp.emitter import _recorder_profile_contract
+        with tempfile.TemporaryDirectory() as temporary:
+            root=Path(temporary);(root/'module.cpp').write_text('// Authored configure-only source.\n')
+            valid=_recorder_profile_contract()
+            cases=[None,valid,valid|{'schema':True},valid|{'schema':1.5},
+                   valid|{'protocol':'old'},valid|{'extra':1}]
+            for index,contract in enumerate(cases):
+                manifest=dict(schema=1,runtime_abi=ABI)
+                if contract is not None:manifest['recorder_profile']=contract
+                (root/'module.json').write_text(json.dumps(manifest))
+                want='TRUE' if contract==valid and type(contract.get('schema')) is int else 'FALSE' if contract is not None else 'FALSE'
+                (root/'CMakeLists.txt').write_text(f'''cmake_minimum_required(VERSION 3.20)
+project(RecorderCapability LANGUAGES CXX)
+set(PCE_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(PCE_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+add_subdirectory("{ROOT.as_posix()}" tool)
+pce_add_native_module(selected MODULE module.cpp MANIFEST module.json)
+get_target_property(definitions ${{selected}} INTERFACE_COMPILE_DEFINITIONS)
+if({want})
+  if(NOT "PCE_RECORDER_PROFILE_MODULE_V1=1" IN_LIST definitions)
+    message(FATAL_ERROR "Missing recorder capability propagation")
+  endif()
+elseif("PCE_RECORDER_PROFILE_MODULE_V1=1" IN_LIST definitions)
+  message(FATAL_ERROR "Legacy module acquired recorder capability")
+endif()
+''')
+                result=subprocess.run(['cmake','-S',str(root),'-B',str(root/f'build-{index}'),'-G','Ninja',
+                    f'-DCMAKE_CXX_COMPILER={COMPILER}'],capture_output=True,text=True,timeout=30)
+                with self.subTest(index=index):
+                    if index<2:self.assertEqual(result.returncode,0,result.stdout+result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode,0)
+                        self.assertIn('recorder',result.stdout+result.stderr)
+
     def test_stale_and_future_module_abis_refused_before_compilation(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

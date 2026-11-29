@@ -14,6 +14,7 @@
 #include "pce/checkpoint_file.hpp"
 #include "pce/checkpoint_continuation.hpp"
 #include "pce/checkpoint_archive.hpp"
+#include "pce/branch_search.hpp"
 #include "pce/title_adapter.hpp"
 #include "sector_internal.hpp"
 #include <fstream>
@@ -24,6 +25,9 @@
 #include <vector>
 #include <chrono>
 #include <thread>
+#include <map>
+#include <random>
+#include <iomanip>
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -48,6 +52,24 @@ static std::uint64_t number(const char* text) {
     if(text[0]=='-' || text[end]!='\0') throw pce::Fault("invalid nonnegative number");
     return value;
 }
+static std::string branch_quote(const std::string& text) {
+    std::ostringstream out;out<<'"';
+    for(unsigned char c:text){if(c=='"'||c=='\\')out<<'\\'<<char(c);
+        else if(c<32)out<<"\\u00"<<std::hex<<std::setw(2)<<std::setfill('0')<<unsigned(c)<<std::dec;
+        else out<<char(c);}
+    out<<'"';return out.str();
+}
+struct BranchPool {
+    std::string session;
+    std::uint64_t counter=0,bytes=0;
+    std::map<std::string,std::vector<std::uint8_t>> cores;
+    explicit BranchPool(bool enabled) {if(!enabled)return;std::random_device random;std::ostringstream value;value<<std::hex<<std::setfill('0');
+        for(unsigned i=0;i<4;++i)value<<std::setw(8)<<random();session=value.str();}
+    std::string handle(std::uint64_t offset=1)const{return session+"."+std::to_string(counter+offset);}
+    void capacity(std::size_t count,std::uint64_t additional)const {
+        if(count>64-cores.size()||additional>64*1024*1024-bytes)throw pce::Fault("branch endpoint pool capacity exceeded; drop unused handles");
+    }
+};
 static bool same_path(const std::filesystem::path& first,const std::filesystem::path& second) {
     if(std::filesystem::exists(first) && std::filesystem::exists(second) &&
        std::filesystem::equivalent(first,second)) return true;
@@ -192,6 +214,8 @@ int main(int argc, char** argv) {
         const char* dev_start_paused=nullptr;
         const char* dev_memory_write=nullptr;
         const char* dev_reference=nullptr;
+        const char* dev_branches=nullptr;
+        const char* recorder_profile=nullptr;
         const char* wall_seconds=nullptr;
         const char* code_capture_path=nullptr;
         const char* bus_trace_path=nullptr;
@@ -307,6 +331,8 @@ int main(int argc, char** argv) {
             else if(name=="--dev-start-paused" && !dev_start_paused) dev_start_paused=argv[option+1];
             else if(name=="--dev-memory-write" && !dev_memory_write) dev_memory_write=argv[option+1];
             else if(name=="--dev-reference" && !dev_reference) dev_reference=argv[option+1];
+            else if(name=="--dev-branches" && !dev_branches) dev_branches=argv[option+1];
+            else if(name=="--recorder-profile" && !recorder_profile) recorder_profile=argv[option+1];
             else if(name=="--code-capture" && !code_capture_path) code_capture_path=argv[option+1];
             else if(name=="--bus-trace" && !bus_trace_path) bus_trace_path=argv[option+1];
             else if(name=="--bus-trace-calls" && !bus_trace_calls) bus_trace_calls=argv[option+1];
@@ -550,6 +576,24 @@ int main(int argc, char** argv) {
         if(dev_reference && std::string(dev_reference)!="on" && std::string(dev_reference)!="off")
             throw pce::Fault("--dev-reference requires on or off");
         const bool reference_enabled=dev_reference && std::string(dev_reference)=="on";
+        if(dev_branches && std::string(dev_branches)!="on"&&std::string(dev_branches)!="off")
+            throw pce::Fault("--dev-branches requires on or off");
+        const bool branches_enabled=dev_branches&&std::string(dev_branches)=="on";
+        if(branches_enabled && (!dev_port||!dev_start_paused||std::string(dev_start_paused)!="on"||
+           !checkpoint_directory||output_mode!="continuous"||input_path||audio_path||bram_out_path||
+           bus_trace_path||code_capture_path||disc_origin_enabled||title_adapter_enabled||checkpoint_inspect||
+           checkpoint_report||checkpoint_bram_export))
+            throw pce::Fault("branch evaluation requires paused continuous checkpoint TCP and excludes scripts, adapters, observers and output exports");
+#ifdef PCE_DESKTOP
+        if(branches_enabled)throw pce::Fault("branch evaluation is headless-only");
+#endif
+        if(recorder_profile&&std::string(recorder_profile)!="hardware"&&std::string(recorder_profile)!="pcehawk-2.3.1")
+            throw pce::Fault("--recorder-profile requires hardware or pcehawk-2.3.1");
+        const bool legacy_recorder=recorder_profile&&std::string(recorder_profile)=="pcehawk-2.3.1";
+#ifndef PCE_RECORDER_PROFILE_MODULE_V1
+        if(legacy_recorder)throw pce::Fault("PCEHawk recorder profile requires a regenerated recorder-capable native module");
+#endif
+        if(legacy_recorder&&branches_enabled)throw pce::Fault("recorder profile cannot be combined with branch evaluation");
         if(reference_enabled && (!dev_port || !dev_start_paused || std::string(dev_start_paused)!="on" || output_mode!="continuous" || bram_out_path))
             throw pce::Fault("--dev-reference on requires continuous paused TCP startup and excludes BRAM export");
         if(checkpoint_directory || checkpoint_context || checkpoint_load || checkpoint_continuation || checkpoint_continuation_sha || checkpoint_inspect) {
@@ -677,6 +721,9 @@ int main(int argc, char** argv) {
         if(region!="usa" && region!="japan") throw pce::Fault("--joypad-region requires usa or japan");
         const std::string tap=pad_tap ? pad_tap:"off";
         if(tap!="off" && tap!="on") throw pce::Fault("--multitap requires off or on");
+        if(legacy_recorder&&(!hucard_boot||!input_path||output_mode!="continuous"||
+           !vdc_access||std::string(vdc_access)!="immediate"||buttons!=2||tap!="on"))
+            throw pce::Fault("PCEHawk recorder profile requires HuCard reset, input script, continuous video, immediate VDC, two-button pads and multitap on");
         std::array<unsigned,5> pressed{};
         if(pad_buttons) {
             const std::string values=pad_buttons;
@@ -689,6 +736,16 @@ int main(int argc, char** argv) {
             }
         }
         const auto initial_pressed=pressed;
+        if(legacy_recorder) {
+            if(pressed[0]>255)throw pce::Fault("PCEHawk recorder profile requires standard two-button P1 masks");
+            for(unsigned slot=1;slot<5;++slot)if(pressed[slot])
+                throw pce::Fault("PCEHawk recorder profile requires unplugged P2 through P5");
+            for(const auto& event:input_events) {
+                if(event.buttons[0]>255)throw pce::Fault("PCEHawk recorder script contains nonstandard P1 input");
+                for(unsigned slot=1;slot<5;++slot)if(event.buttons[slot])
+                    throw pce::Fault("PCEHawk recorder script requires unplugged P2 through P5");
+            }
+        }
         const auto load=reset_boot ? 0:number(argv[2]), pc=reset_boot ? 0:number(argv[3]);
         const auto max_steps=number(argv[reset_boot ? 4:5]), tick_allowance=number(argv[reset_boot ? 5:6]);
         auto deadline=tick_allowance;
@@ -844,6 +901,7 @@ int main(int argc, char** argv) {
                 <<",\"rom_bytes\":"<<hucard_rom_bytes
                 <<",\"ram_bytes\":"<<(hucard_profile==pce::HuCardProfile::populous ? 32768:0)<<'}';
         };
+        bus.set_recorder_profile(legacy_recorder?pce::RecorderProfile::pcehawk_2_3_1:pce::RecorderProfile::hardware);
         const auto write_vdc_access_status=[&](std::ostream& json) {
             json<<"\"vdc_access\":{\"profile\":\""<<(bus.vdc.queued_cpu_accesses ? "queued":"immediate")
                 <<"\",\"pending_read\":"<<(bus.vdc.pending_vram_read ? "true":"false")
@@ -851,6 +909,7 @@ int main(int argc, char** argv) {
                 <<",\"delay\":"<<bus.vdc.vram_transfer_delay
                 <<",\"phase\":"<<bus.vdc.vram_cpu_cycles
                 <<",\"wait_ticks\":"<<s.vdc_wait_ticks<<'}';
+            if(legacy_recorder)json<<",\"recorder_profile\":{\"profile\":\"pcehawk-2.3.1\",\"scope\":\"historical-pcehawk-replay-subset\",\"knobs\":{\"block_wait_cycles\":1,\"sprite_status\":false,\"vblank_status_master\":237,\"vblank_irq_master\":243,\"irq_poll\":\"retire-boundary\",\"joypad\":\"live-p1-standard2\"}}";
         };
         const auto write_arcade_status=[&](std::ostream& json) {
             const auto& card=*bus.arcade_card;
@@ -901,6 +960,7 @@ int main(int argc, char** argv) {
             // Disabled recipes retain their exact old identity. An enabled
             // baseline and either fork share this immutable capability.
             if(reference_enabled)identity.string("pce-reference-capability-v1");
+            if(legacy_recorder)identity.string("pce-recorder-profile-pcehawk-2.3.1-v2");
             if(title_adapter.compiled())identity.string(title_adapter.binding_digest());
             return pce::checkpoint_hash(identity.data);
         };
@@ -936,6 +996,9 @@ int main(int argc, char** argv) {
                 const auto expected=state.input_applied ? input_events[state.input_applied-1].buttons[slot]:initial_pressed[slot];
                 if(state.scripted[slot]!=expected || (joypad_enabled && masks[slot]!=(state.scripted[slot]|state.remote[slot])))
                     throw pce::Fault("checkpoint controller state disagrees with bound host input cursor");
+                if(legacy_recorder && ((slot && (state.scripted[slot] || state.remote[slot] || masks[slot])) ||
+                   (!slot && (state.scripted[slot]>255 || state.remote[slot]>255 || masks[slot]>255))))
+                    throw pce::Fault("checkpoint controller state violates PCEHawk standard P1/unplugged-deck profile");
             }
             if(state.input_applied && input_events[state.input_applied-1].ticks>cpu.ticks)
                 throw pce::Fault("checkpoint applied input cursor precedes its guest time");
@@ -1121,6 +1184,11 @@ int main(int argc, char** argv) {
                 ;
         };
         const auto apply_buttons=[&] {
+            if(legacy_recorder) {
+                if(effective_buttons(0)>255)throw pce::Fault("PCEHawk recorder input requires standard P1");
+                for(unsigned slot=1;slot<5;++slot)if(effective_buttons(slot))
+                    throw pce::Fault("PCEHawk recorder input requires unplugged P2 through P5");
+            }
             for(unsigned slot=0;slot<5;++slot) bus.joypad.set_pressed(slot,effective_buttons(slot));
         };
         const auto paused=[&] {return (dev && dev->paused(bus.vdc.video.sequence()))
@@ -1250,6 +1318,91 @@ int main(int argc, char** argv) {
             return reply;
         };
         if(checkpoint_load)(void)load_checkpoint(checkpoint_load);
+        BranchPool branch_pool(branches_enabled);
+        const auto branch_host_bytes=[&] {
+            pce::CheckpointHostState state;
+            for(unsigned slot=0;slot<5;++slot)state.scripted[slot]=static_cast<std::uint16_t>(pressed[slot]);
+            state.remote=dev->input_masks();state.input_applied=input_applied;
+            state.memory_requests=memory_write_requests;state.memory_changes=memory_bytes_changed;
+            state.source_wav_frames=wave?wave->frames():0;state.next_poll=next_poll;
+            return pce::encode_checkpoint_host(state);
+        };
+        const auto branch_seed=[&] {
+            verify_checkpoint_inputs();const auto core=pce::encode_checkpoint(bus,s),host_before=branch_host_bytes();
+            branch_pool.capacity(1,core.size());
+            const auto handle=branch_pool.handle();
+            std::map<std::string,std::vector<std::uint8_t>> staged;staged.emplace(handle,core);
+            const auto digest=pce::checkpoint_hash(core);
+            const auto response=std::string("{\"schema\":1,\"session\":")+branch_quote(branch_pool.session)+
+                ",\"checkpoint_identity\":"+branch_quote(checkpoint_identity)+",\"core_sha256\":"+branch_quote(digest)+
+                ",\"handle\":"+branch_quote(handle)+"}";
+            verify_checkpoint_inputs();
+            if(core!=pce::encode_checkpoint(bus,s)||host_before!=branch_host_bytes())throw pce::Fault("branch seed changed live CORE/HOST");
+            branch_pool.cores.merge(staged);branch_pool.bytes+=core.size();++branch_pool.counter;return response;
+        };
+        const auto branch_drop=[&](const std::string& handle) {
+            // Releasing an existing process-local allocation makes no execution
+            // or source-admission claim. It remains possible after an input
+            // changes; seed/batch still recheck immutable inputs on both sides.
+            const auto found=branch_pool.cores.find(handle);
+            if(found==branch_pool.cores.end())throw pce::Fault("unknown or expired branch handle");
+            const auto response=std::string("{\"schema\":1,\"session\":")+branch_quote(branch_pool.session)+
+                ",\"dropped\":"+branch_quote(handle)+"}";
+            branch_pool.bytes-=found->second.size();branch_pool.cores.erase(found);return response;
+        };
+        const auto branch_batch=[&](const std::string& handle,const std::vector<std::uint8_t>& payload) {
+            verify_checkpoint_inputs();const auto found=branch_pool.cores.find(handle);
+            if(found==branch_pool.cores.end())throw pce::Fault("unknown or expired branch handle");
+            const auto request=pce::decode_branch_request(payload);
+            if(request.policy==pce::ExecutionPolicy::interpreter_only&&!reference_enabled)
+                throw pce::Fault("interpreted branches require --dev-reference on");
+            if(request.policy==pce::ExecutionPolicy::hybrid&&tier!="hybrid")
+                throw pce::Fault("hybrid branches require a hybrid configured tier");
+            // The estimated numeric JSON maximum is checked before simulation;
+            // the actual encoding is bounded again before committing handles.
+            std::uint64_t estimate=0;
+            for(const auto& candidate:request.candidates){std::uint64_t frames=1;for(const auto& run:candidate.runs)frames+=run.frames;
+                estimate+=1024+frames*(100+21*request.observations.size());}
+            if(estimate>4*1024*1024)throw pce::Fault("combined branch report would exceed 4 MiB");
+            const auto parent_core=pce::encode_checkpoint(bus,s),parent_host=branch_host_bytes();
+            std::vector<pce::BranchOutcome> outcomes;
+            try {outcomes=pce::evaluate_branches(found->second,bus,request);}
+            catch(...) {verify_checkpoint_inputs();
+                if(parent_core!=pce::encode_checkpoint(bus,s)||parent_host!=branch_host_bytes())
+                    throw pce::Fault("failed branch evaluation changed live CORE/HOST");
+                throw;}
+            std::map<std::string,std::vector<std::uint8_t>> staged;
+            std::uint64_t added_bytes=0;
+            std::ostringstream json;json<<"{\"schema\":1,\"session\":"<<branch_quote(branch_pool.session)
+                <<",\"checkpoint_identity\":"<<branch_quote(checkpoint_identity)<<",\"results\":[";
+            for(std::size_t index=0;index<outcomes.size();++index) {
+                auto& out=outcomes[index];if(index)json<<',';
+                json<<"{\"stop\":"<<branch_quote(pce::branch_stop_name(out.stop))<<",\"detail\":"<<branch_quote(out.detail);
+                if(!out.endpoint_core.empty()) {
+                    const auto key=branch_pool.handle(staged.size()+1),digest=pce::checkpoint_hash(out.endpoint_core);
+                    added_bytes+=out.endpoint_core.size();branch_pool.capacity(staged.size()+1,added_bytes);
+                    staged.emplace(key,std::move(out.endpoint_core));
+                    json<<",\"handle\":"<<branch_quote(key)<<",\"core_sha256\":"<<branch_quote(digest);
+                }else json<<",\"handle\":null,\"core_sha256\":null";
+                json<<",\"initial_frame\":"<<out.initial_frame<<",\"initial_ticks\":"<<out.initial_ticks
+                    <<",\"fresh_ticks\":"<<out.fresh_ticks<<",\"advanced_frames\":"<<out.advanced_frames
+                    <<",\"imported_native\":"<<out.imported_native<<",\"imported_interpreted\":"<<out.imported_interpreted
+                    <<",\"fresh_native\":"<<out.fresh_native<<",\"fresh_interpreted\":"<<out.fresh_interpreted
+                    <<",\"fresh_guard_misses\":"<<out.fresh_guard_misses
+                    <<",\"drained_pcm_frames\":"<<out.drained_pcm_frames<<",\"drained_pcm_hash\":"<<out.drained_pcm_hash
+                    <<",\"samples\":[";
+                for(std::size_t k=0;k<out.samples.size();++k){const auto& sample=out.samples[k];
+                    if(k)json<<',';json<<"{\"frame\":"<<sample.frame<<",\"ticks\":"<<sample.ticks<<",\"values\":[";
+                    for(std::size_t v=0;v<sample.values.size();++v)json<<(v?",":"")<<sample.values[v];json<<"]}";}
+                json<<"]}";
+            }
+            json<<"]}";auto response=json.str();
+            if(response.size()>4*1024*1024)throw pce::Fault("combined branch report exceeds 4 MiB");
+            verify_checkpoint_inputs();
+            if(parent_core!=pce::encode_checkpoint(bus,s)||parent_host!=branch_host_bytes())
+                throw pce::Fault("branch evaluation changed live CORE/HOST");
+            branch_pool.counter+=staged.size();branch_pool.bytes+=added_bytes;branch_pool.cores.merge(staged);return response;
+        };
         const auto write_pcm_status=[&](std::ostream& json) {
             const auto& p=bus.pcm;
             json<<"\"audio_output\":{\"enabled\":"<<(p.enabled?"true":"false")
@@ -1406,6 +1559,11 @@ int main(int argc, char** argv) {
                 snapshot.frame=bus.vdc.video.sequence();snapshot.ticks=s.ticks;
                 snapshot.frame_ticks=bus.vdc.video.completed_ticks();
                 snapshot.apply_input=apply_buttons;
+                if(legacy_recorder)snapshot.validate_input=[](const std::array<std::uint16_t,5>& masks) {
+                    if(masks[0]>255)throw pce::Fault("PCEHawk recorder remote input requires standard P1");
+                    for(unsigned slot=1;slot<5;++slot)if(masks[slot])
+                        throw pce::Fault("PCEHawk recorder remote input requires unplugged P2 through P5");
+                };
                 snapshot.reference_selected=reference_selected;
                 snapshot.location=[&] {return pce::DevLocation{s.pc,s.mpr,s.native_steps,s.interpreter_steps};};
                 if(reference_enabled && memory_write_enabled)snapshot.write_cpu=[&](const std::vector<std::uint8_t>& data,const std::vector<std::uint8_t>& expected) {
@@ -1430,6 +1588,7 @@ int main(int argc, char** argv) {
                 if(checkpoint_directory) {
                     snapshot.save_checkpoint=save_checkpoint;snapshot.load_checkpoint=load_checkpoint;
                 }
+                if(branches_enabled){snapshot.branch_seed=branch_seed;snapshot.branch_batch=branch_batch;snapshot.branch_drop=branch_drop;}
 #ifdef PCE_DESKTOP
                 snapshot.local_paused=host.paused();
 #endif

@@ -5,6 +5,10 @@ import os
 import subprocess
 import sys
 from build_config import cmake_cache
+try:
+    from check_environment import normalized_test_environment
+except ModuleNotFoundError:
+    from scripts.check_environment import normalized_test_environment
 
 root = Path(__file__).resolve().parent.parent
 
@@ -24,7 +28,7 @@ parser.add_argument("--python-timeout", type=python_timeout, default=600,
 args = parser.parse_args()
 cache=cmake_cache(args.build,os.environ.get("PCE_TEST_CMAKE_CACHE"))
 desktop_enabled=cache is not None and "PCE_BUILD_DESKTOP:BOOL=ON" in cache.read_text(encoding="utf-8").splitlines()
-environment=os.environ.copy()
+environment=normalized_test_environment(os.environ)
 if cache is not None:
     environment["PCE_TEST_CMAKE_CACHE"]=str(cache)
 environment["PCE_TEST_DESKTOP"]=str(args.build.resolve()/("pce-desktop.exe" if os.name=="nt" else "pce-desktop")) if desktop_enabled else "disabled"
@@ -32,11 +36,13 @@ environment["PCE_TEST_HEADLESS"]=str(args.build.resolve() / ("pce-headless.exe" 
 environment["PCE_TEST_HUC6280_PROBE"]=str(args.build.resolve() / ("pce-huc6280-vector-probe.exe" if os.name=="nt" else "pce-huc6280-vector-probe"))
 environment["PCE_TEST_BUS_PROBE"]=str(args.build.resolve() / ("pce-bus-trace-tests.exe" if os.name=="nt" else "pce-bus-trace-tests"))
 environment["SDL_AUDIODRIVER"]="dummy"
+environment["SDL_VIDEODRIVER"]="dummy"
+environment["SDL_RENDER_DRIVER"]="software"
 subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-p", "test_*.py", "-v"], cwd=root, env=environment, check=True, timeout=args.python_timeout)
 subprocess.run([str(args.build.resolve() / ("pce-native-dispatch-tests.exe" if os.name=="nt" else "pce-native-dispatch-tests"))],cwd=root,check=True,timeout=60)
 subprocess.run([str(args.build.resolve() / ("pce-disc-origin-tests.exe" if os.name=="nt" else "pce-disc-origin-tests"))],cwd=root,check=True,timeout=60)
 subprocess.run([environment["PCE_TEST_HUC6280_PROBE"],"selftest"],cwd=root,check=True,timeout=60)
-for suite in ("pce-reset-tests", "pce-hucard-tests", "pce-mapper-tests", "pce-arcade-tests", "pce-mirror-tests", "pce-brk-tests", "pce-context-tests", "pce-speed-trace-tests", "pce-cd-decode-tests", "pce-sprite-tests", "pce-vram-latch-tests", "pce-vdc-queue-tests", "pce-timer-tests", "pce-code-capture-tests", "pce-bus-trace-tests"):
+for suite in ("pce-branch-search-tests", "pce-recorder-profile-tests", "pce-reset-tests", "pce-hucard-tests", "pce-mapper-tests", "pce-arcade-tests", "pce-mirror-tests", "pce-brk-tests", "pce-context-tests", "pce-speed-trace-tests", "pce-cd-decode-tests", "pce-sprite-tests", "pce-vram-latch-tests", "pce-vdc-queue-tests", "pce-timer-tests", "pce-code-capture-tests", "pce-bus-trace-tests"):
     subprocess.run([str(args.build.resolve() / (suite+(".exe" if os.name=="nt" else "")))],cwd=root,check=True,timeout=60)
 binary = args.build.resolve() / ("pce-runtime-tests.exe" if os.name == "nt" else "pce-runtime-tests")
 subprocess.run([str(binary)], cwd=root, check=True, timeout=60)

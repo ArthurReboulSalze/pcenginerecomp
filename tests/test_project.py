@@ -13,6 +13,55 @@ from pcerecomp import project
 
 
 class ConsumerProjectTests(unittest.TestCase):
+    def test_recorder_module_capability_is_typed_and_exact(self):
+        from pcerecomp.emitter import _recorder_profile_contract
+        baseline=json.loads((self.root/'module.json').read_bytes())
+        valid=_recorder_profile_contract()
+        self.set_manifest(baseline|{'recorder_profile':valid});self.verify()
+        for key,value in (('schema',True),('schema',1.0),('profile','other'),
+                          ('protocol','interpret-per-op'),('extra',1)):
+            self.set_manifest(baseline|{'recorder_profile':valid|{key:value}})
+            with self.subTest(key=key,value=value),self.assertRaises(ValueError):self.verify()
+
+    def test_branch_launch_is_explicit_and_does_not_change_checkpoint_recipe(self):
+        checked = self.verify()
+        baseline = project.checkpoint_context(checked)
+        options = dict(dev_port=0, start_paused=True, checkpoint_dir=self.root)
+        command = project.command_for(checked, Path('runner'), dev_branches=True, **options)
+        self.assertEqual(command[command.index('--dev-branches')+1], 'on')
+        self.assertEqual(project.checkpoint_context(checked), baseline)
+        self.assertNotIn('--dev-branches', project.command_for(checked, Path('runner'), **options))
+        for change in ({'dev_port': None}, {'start_paused': False}, {'checkpoint_dir': None},
+                       {'code_capture': self.root/'trace.json'}, {'bus_trace': self.root/'bus.jsonl'}):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                project.command_for(checked, Path('runner'), dev_branches=True, **(options|change))
+        for value in (1, 'on', None):
+            with self.assertRaises(ValueError):
+                project.command_for(checked, Path('runner'), dev_branches=value, **options)
+        with patch('pcerecomp.project.prepare_launch',return_value={}) as launched, patch('builtins.print'):
+            self.assertEqual(project.main(['launch-plan',str(self.descriptor),'--build-dir',str(self.root/'build'),
+                                           '--dev-branches']),0)
+            self.assertIs(launched.call_args.kwargs['dev_branches'],True)
+
+    def test_historical_recorder_profile_is_explicit_and_reported(self):
+        checked = self.verify()
+        self.assertIsNone(project._recorder_profile_provenance(checked, {}))
+        unexpected = {'recorder_profile': {'profile': 'pcehawk-2.3.1', 'scope': 'historical-pcehawk-replay-subset',
+            'knobs': {'block_wait_cycles': 1, 'sprite_status': False, 'vblank_status_master': 237,
+                      'vblank_irq_master': 243, 'irq_poll': 'retire-boundary', 'joypad': 'live-p1-standard2'}}}
+        self.assertFalse(project._recorder_profile_provenance(checked, unexpected)['valid'])
+        checked['config']['runtime']['recorder_profile'] = 'pcehawk-2.3.1'
+        self.assertTrue(project._recorder_profile_provenance(checked, unexpected)['valid'])
+        self.assertFalse(project._recorder_profile_provenance(checked, {})['valid'])
+        altered = copy.deepcopy(unexpected);altered['recorder_profile']['scope'] = 'hardware-accurate'
+        self.assertFalse(project._recorder_profile_provenance(checked, altered)['valid'])
+        for name,value in (('block_wait_cycles',True),('sprite_status',0),('vblank_irq_master',243.0)):
+            altered=copy.deepcopy(unexpected);altered['recorder_profile']['knobs'][name]=value
+            self.assertFalse(project._recorder_profile_provenance(checked,altered)['valid'])
+        for value in ('pcehawk-2.3.1', 'other', True):
+            self.descriptor.write_text(self.text.replace('[runtime]', '[runtime]\nrecorder_profile = '+json.dumps(value)))
+            with self.assertRaises(ValueError):self.verify()
+
     def test_bus_trace_requires_regenerated_module_and_binds_producer(self):
         checked = self.verify()
         with self.assertRaisesRegex(ValueError, 'regenerated'):

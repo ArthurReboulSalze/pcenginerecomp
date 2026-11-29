@@ -479,10 +479,38 @@ static unsigned reference_checks() {
   return 16;
 }
 
+static unsigned input_preflight_checks() {
+  pce::DevServer server(0,true);pce::DevSnapshot state;Peer peer(server.port());
+  unsigned applied=0,validated=0;bool reject_clear=false;
+  std::array<std::uint16_t,5> guest{};
+  state.validate_input=[&](const auto& masks) {
+    ++validated;
+    for(unsigned slot=1;slot<5;++slot)if(masks[slot])throw std::runtime_error("unplugged input port");
+    if(reject_clear&&!masks[0])throw std::runtime_error("authored clear rejection");
+  };
+  state.apply_input=[&]{++applied;guest=server.input_masks();};
+  require(has(peer.call(server,state,R"({"id":1,"cmd":"set_input","mask":4})"),"\"ok\":true")&&
+          applied==1&&validated==1&&guest[0]==4,"allowed first port input failed");
+  const auto before=server.input_masks();
+  require(has(peer.call(server,state,R"({"id":2,"cmd":"set_input","port":1,"mask":8})"),"unplugged input port")&&
+          applied==1&&validated==2&&server.input_masks()==before&&guest==before,
+          "rejected input changed server or guest masks");
+  reject_clear=true;
+  require(has(peer.call(server,state,R"({"id":3,"cmd":"clear_input"})"),"authored clear rejection")&&
+          applied==1&&validated==3&&server.input_masks()==before&&guest==before,
+          "rejected clear changed server or guest masks");
+  reject_clear=false;
+  require(has(peer.call(server,state,R"({"id":4,"cmd":"clear_input"})"),"\"ok\":true")&&
+          applied==2&&validated==4&&server.input_masks()==std::array<std::uint16_t,5>{}&&guest==server.input_masks(),
+          "allowed clear did not commit and apply once");
+  return 4;
+}
+
 int main() {
   try {
     unsigned checks = 0, captures = 0, status_calls = 0;
     checks += reference_checks();
+    checks += input_preflight_checks();
     pce::DevServer server(0, true);
     require(server.port() != 0 && server.paused(0),
             "automatic port or initial pause failed");

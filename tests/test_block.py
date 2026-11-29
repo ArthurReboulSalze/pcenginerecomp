@@ -39,6 +39,7 @@ class BlockFrontendTests(unittest.TestCase):
             self.assertIn('read_block', output)
             self.assertIn('write_block', output)
             self.assertIn('65536', output)
+            self.assertLess(output.index('bus.validate_recorder_block(s,'),output.index('push(bus,s,s.y)'))
             # Live operands can be modified by the instruction's own stack
             # writes. Literal addresses from the initial snapshot are unsafe.
             self.assertLess(output.index('push(bus,s,s.y)'), output.index('bus.fetch_code(s,'))

@@ -42,6 +42,7 @@ void Vdc::fetch_sprite_rows() {
 }
 
 void Vdc::sprite_collision() {
+    if(recorder_profile==RecorderProfile::pcehawk_2_3_1)return;
     if(!(reg[5]&1)) return;
     const int width=int(raster.horizontal[1]);
     // At most sixteen admitted cells, with no allocation in the guest clock.

@@ -962,7 +962,7 @@ int main(int argc, char** argv) {
             // Disabled recipes retain their exact old identity. An enabled
             // baseline and either fork share this immutable capability.
             if(reference_enabled)identity.string("pce-reference-capability-v1");
-            if(legacy_recorder)identity.string("pce-recorder-profile-pcehawk-2.3.1-v2");
+            if(legacy_recorder)identity.string("pce-recorder-profile-pcehawk-2.3.1-v3");
             if(title_adapter.compiled())identity.string(title_adapter.binding_digest());
             return pce::checkpoint_hash(identity.data);
         };

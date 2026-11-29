@@ -49,7 +49,7 @@ void checkpoint() {
     auto hardware=configured(pce::RecorderProfile::hardware);
     auto recorder=configured(pce::RecorderProfile::pcehawk_2_3_1);pce::Cpu cpu;
     const auto a=pce::encode_checkpoint(*hardware,cpu),b=pce::encode_checkpoint(*recorder,cpu);
-    require(a[8]==1&&b[8]==2&&b.size()==a.size()+8,"profile CORE schemas differ");
+    require(a[8]==1&&b[8]==3&&b.size()==a.size()+12,"profile CORE schemas differ");
     require(std::equal(a.begin()+12,a.end(),b.begin()+12),"default guest body changed for recorder config");
     auto restored=pce::decode_checkpoint(b,*recorder);
     require(restored->bus.recorder_profile==pce::RecorderProfile::pcehawk_2_3_1&&
@@ -59,10 +59,15 @@ void checkpoint() {
     require(pce::encode_checkpoint(*recorder,cpu)==b,"recorder CORE repeat differs");
     refused([&]{pce::decode_checkpoint(a,*recorder);},"hardware CORE accepted as recorder state");
     refused([&]{pce::decode_checkpoint(b,*hardware);},"recorder CORE accepted as hardware state");
-    auto bad=b;bad[bad.size()-8]=2;
+    auto bad=b;bad[bad.size()-12]=2;
     refused([&]{pce::decode_checkpoint(bad,*recorder);},"unknown recorder extension accepted");
-    bad=b;std::fill(bad.end()-4,bad.end(),255);
+    bad=b;std::fill(bad.end()-8,bad.end()-4,255);
     refused([&]{pce::decode_checkpoint(bad,*recorder);},"invalid recorder latch accepted");
+    bad=b;std::fill(bad.end()-4,bad.end(),255);
+    refused([&]{pce::decode_checkpoint(bad,*recorder);},"invalid recorder DMA request accepted");
+    // A schema-2 recorder CORE lacks the raster counter; it must not load.
+    bad=b;bad[8]=2;bad.resize(bad.size()-4);
+    refused([&]{pce::decode_checkpoint(bad,*recorder);},"recorder CORE schema 2 accepted");
     recorder->joypad.set_pressed(0,0xAB);
     const auto pressed=pce::encode_checkpoint(*recorder,cpu);
     // Find an independently encoded, unique authored five-pad tuple. This
@@ -138,6 +143,31 @@ void vblank_checkpoint() {
     require(b->vdc.recorder_display_start==3,"next-field VPR latch did not update");
     require(pce::encode_checkpoint(*b,c)==pce::encode_checkpoint(next->bus,next->cpu),"mid-field VPR checkpoint continuation differs");
 }
+void recorder_dma() {
+    // Pinned PCEHawk 2.3.1 VDC.RunDmaForScanline: a VRAM-VRAM DMA requested in
+    // active display waits for the end of the next non-active line, then copies
+    // LENR+1 words at once, leaves LENR=$FFFF and raises DV/IRQ1 when enabled.
+    auto b=configured(pce::RecorderProfile::pcehawk_2_3_1);b->enable_interrupts();b->vdc.dma_enabled=true;
+    pce::Cpu c;c.p=pce::I;
+    const auto set=[&](unsigned r,unsigned v){b->vdc.write(0,r);b->vdc.write(2,v&255);b->vdc.write(3,v>>8);};
+    set(12,20);set(13,200);                     // active display: lines 20..220
+    const unsigned lines=b->vdc.raster.total_lines;
+    b->clock_cpu(c,lines*455+30*455);require(b->vdc.raster.line==30,"recorder DMA fixture did not reach line 30");
+    for(unsigned i=0;i<4;++i)(*b->vdc.vram)[0x100+i]=static_cast<std::uint16_t>(0x1111*(i+1));
+    set(15,2);set(16,0x100);set(17,0x200);b->vdc.status=0;b->vdc.irq1=false;
+    set(18,3);                                   // LENR high byte requests 4 words
+    require(b->vdc.recorder_dma_requested==1&&b->vdc.vram_dma_pending==0,"recorder DMA started as hardware DMA");
+    b->clock_cpu(c,(221-30)*455);                // end of line 220: still active display
+    require(b->vdc.raster.line==221&&(*b->vdc.vram)[0x200]==0&&!(b->vdc.status&16),"recorder DMA ran during active display");
+    const auto pending=pce::encode_checkpoint(*b,c);auto restored=pce::decode_checkpoint(pending,*b);
+    b->clock_cpu(c,455);restored->bus.clock_cpu(restored->cpu,455);  // end of line 221: first non-active line
+    require(b->vdc.raster.line==222&&(b->vdc.status&16)&&b->vdc.irq1&&!b->vdc.recorder_dma_requested,
+            "recorder DMA did not complete at the end of the first non-active line");
+    for(unsigned i=0;i<4;++i)require((*b->vdc.vram)[0x200+i]==0x1111*(i+1),"recorder DMA payload differs");
+    require(b->vdc.reg[18]==0xFFFF&&b->vdc.reg[16]==0x104&&b->vdc.reg[17]==0x204,"recorder DMA registers differ");
+    require(pce::encode_checkpoint(*b,c)==pce::encode_checkpoint(restored->bus,restored->cpu),
+            "pending recorder DMA checkpoint continuation differs");
+}
 void sprite_status() {
     for(auto profile:{pce::RecorderProfile::hardware,pce::RecorderProfile::pcehawk_2_3_1}) {
         auto b=configured(profile);pce::Cpu c;auto& v=b->vdc;auto& r=v.raster;
@@ -205,6 +235,6 @@ int main() {
     try {
         for(auto profile:{pce::RecorderProfile::hardware,pce::RecorderProfile::pcehawk_2_3_1})
             for(bool read:{false,true})for(unsigned speed:{3U,12U})transfer(read,profile,speed);
-        checkpoint();live_pad();irq_subset();vblank_checkpoint();sprite_status();block_subset();std::cout<<checks<<" recorder profile checks passed\n";return 0;
+        checkpoint();live_pad();irq_subset();vblank_checkpoint();recorder_dma();sprite_status();block_subset();std::cout<<checks<<" recorder profile checks passed\n";return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

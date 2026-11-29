@@ -105,7 +105,7 @@ void validate(const Bus& b,const Cpu& c) {
                 b.joypad.pads[0].pressed<=255,"checkpoint invalid recorder device/input profile");
         for(unsigned slot=1;slot<5;++slot)require(!b.joypad.pads[slot].pressed,
                                                 "checkpoint recorder requires unplugged P2..P5");
-        require(b.vdc.recorder_display_start<=286 && !b.recorder_instruction_active,
+        require(b.vdc.recorder_display_start<=286 && !b.recorder_instruction_active && !b.vdc.vram_dma_pending,
                 "checkpoint invalid recorder display/instruction state");
     }
     require(bool(b.bytes) && bool(b.vdc.vram),"checkpoint missing memory backing");
@@ -213,10 +213,13 @@ std::vector<std::uint8_t> encode_checkpoint(const Bus& bus,const Cpu& cpu) {
     require(bus.vdc.recorder_display_start<=286,"checkpoint invalid recorder display latch");
     validate(bus,cpu);
     checkpoint::Writer writer;
-    const auto version=bus.recorder_profile==RecorderProfile::pcehawk_2_3_1?2U:schema;
+    // Recorder CORE schema 3 = schema 2's profile tag and display latch plus the
+    // pending PCEHawk VRAM-VRAM DMA request. Schema 2 lacked it and is no longer
+    // admitted.
+    const auto version=bus.recorder_profile==RecorderProfile::pcehawk_2_3_1?3U:schema;
     writer(magic,version);cpu_state(writer,cpu);bus_state(writer,bus);
     checkpoint::write_audio(writer,bus);
-    if(version==2)writer(std::uint32_t(1),bus.vdc.recorder_display_start);
+    if(version==3)writer(std::uint32_t(1),bus.vdc.recorder_display_start,bus.vdc.recorder_dma_requested);
     return std::move(writer.data);
 }
 std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_t> bytes,const Bus& configured) {
@@ -224,8 +227,10 @@ std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_
         checkpoint::Reader reader(bytes);
         std::array<std::uint8_t,8> found{};std::uint32_t version=0;
         reader(found,version);
-        require(found==magic && (version==schema || version==2),"unsupported checkpoint core schema");
-        require((version==2)==(configured.recorder_profile==RecorderProfile::pcehawk_2_3_1),
+        require(found==magic && (version==schema || version==3),
+                version==2?"recorder CORE schema 2 predates the PCEHawk DMA request; regenerate the checkpoint":
+                "unsupported checkpoint core schema");
+        require((version==3)==(configured.recorder_profile==RecorderProfile::pcehawk_2_3_1),
                 "checkpoint recorder profile/schema mismatch");
         auto result=std::make_unique<MachineCheckpoint>();
         result->bus.cd.provider=configured.cd.provider;
@@ -238,9 +243,11 @@ std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_
         result->bus.joypad.recorder_profile=configured.recorder_profile;
         cpu_state(reader,result->cpu);bus_state(reader,result->bus);
         checkpoint::read_audio(reader,result->bus);
-        if(version==2) {
-            std::uint32_t profile=0;reader(profile,result->bus.vdc.recorder_display_start);
-            require(profile==1 && result->bus.vdc.recorder_display_start<=286,"checkpoint invalid recorder profile/latch");
+        if(version==3) {
+            std::uint32_t profile=0;
+            reader(profile,result->bus.vdc.recorder_display_start,result->bus.vdc.recorder_dma_requested);
+            require(profile==1 && result->bus.vdc.recorder_display_start<=286 && result->bus.vdc.recorder_dma_requested<=1,
+                    "checkpoint invalid recorder profile/latch/DMA request");
         }
         reader.finish();
         validate(result->bus,result->cpu);validate_configuration(result->bus,configured);

@@ -55,6 +55,14 @@ checkpoint identity and consumer runtime recipe. Its explicit knobs are:
 - Historical block transfers retain A/X/Y without the hardware-mode stack
   saves, and an encoded zero length transfers zero bytes in 17 cycles. Both
   execution paths perform the translated transfer operations directly.
+- VRAM-to-VRAM DMA follows `VDC.RunDmaForScanline`: writing LENR's high byte
+  only requests it; at the end of the next scanline outside active display
+  (before the line counter advances) all LENR+1 words copy at once with 15-bit
+  VRAM addressing, LENR is left at `$FFFF`, and DV plus IRQ1 are raised when
+  DCR bit 1 is set. Active display spans the frame-latched display start to
+  `min(261, start + VDW + 1)`, the same bounds as the VBlank knob. Measured on
+  The Legendary Axe II (#4068): the first lasting divergence from BizHawk moves
+  from about frame 6,900 to after frame 10,000; Ninja Spirit is unchanged.
 
 This is a tested subset, not a complete copy of the old emulator. Block reads
 from PSG/timer/input/IRQ ports and block writes to the IRQ mask are unsupported.
@@ -65,8 +73,10 @@ prologue must begin with PHA, PHX, PHY or NOP and use a RAM stack. These guards
 bound the old recorder's different entry-clock/microstep behavior. Other cases
 stop explicitly instead of silently using guessed compatibility semantics.
 
-Legacy profile CORE schema 2 adds a profile tag and the mutable frame-latched
-display start after the ordinary guest/audio body. Typed decode validates both
+Recorder CORE schema 3 adds a profile tag, the mutable frame-latched display
+start and the pending recorder DMA request after the ordinary guest/audio body.
+Schema 2, which lacked the request, refuses with an instruction to regenerate
+the checkpoint. Typed decode validates both
 and the configured controller/VDC contract, rejects unfinished instructions,
 and refuses cross-profile state. Ordinary hardware CORE schema 1 bytes and
 module ABI 29 remain unchanged. Outer checkpoint-file schemas are independent
@@ -117,6 +127,25 @@ differing frame and block and whether that difference persists. Exit status is
 `0` when equal, `1` for a valid difference, `2` for invalid input and `3` for a
 refused recording. None of these commands runs an emulator; a selected profile is
 a precondition for synchronization, not proof of it.
+
+### Known gaps found by measurement
+
+Two further PCEHawk differences are documented but not modelled:
+
+- `PHP` pushes PCEHawk's stored P, whose B bit is only set after `BRK`; the
+  toolkit pushes B set, as on hardware. Games that save P into RAM keep a
+  different byte (seen in The Legendary Axe II at `$1100`); B never affects
+  execution.
+- PCEHawk raises raster compare at the top of each line from its own counter
+  (`$40` at display start, +1 per line, compared with `RCR & $3FF`). Modelling
+  only that made The Legendary Axe II's raster interrupts land on BizHawk's
+  exact lines but moved one Ninja Spirit stack byte away from BizHawk, so the
+  rule is incomplete and stays out of the profile.
+
+The Legendary Axe II still diverges after frame 10,000. Per-movie timing work
+is not required for code discovery: TAS-driven exploration keeps coverage from
+desynced replays and reports stagnation, as [checkpoint replay](CHECKPOINT_REPLAY.md)
+describes.
 
 ## Find the first meaningful divergence
 

@@ -121,13 +121,31 @@ void Vdc::write(unsigned port, std::uint8_t value) {
         reg[selected]=merged&masks[selected];
         video.register_write(*this,selected,high);
         if(high && selected==18) {
-            vram_dma_pending=4*(unsigned(reg[18])+1); dma_source=reg[16];dma_dest=reg[17];
+            if(recorder_profile==RecorderProfile::pcehawk_2_3_1)recorder_dma_requested=1;
+            else {vram_dma_pending=4*(unsigned(reg[18])+1); dma_source=reg[16];dma_dest=reg[17];}
         }
         if(high && selected==19) satb_armed=true;
         if(high && selected==1) queue_vram_read();
         if(high && selected==2) queue_vram_write();
     }
     ++writes;
+}
+void Vdc::recorder_dma_line(unsigned line) {
+    // Pinned PCEHawk 2.3.1 VDC.RunDmaForScanline, called after a line's CPU
+    // cycles when that line was outside active display: the whole transfer at
+    // once, 15-bit VRAM addressing, LENR left at $FFFF, then DV/IRQ1 if enabled.
+    const unsigned vblank_line=std::min(261U,recorder_display_start+unsigned(reg[13])+1);
+    if(!recorder_dma_requested || (line>=recorder_display_start && line<vblank_line))return;
+    const int source_step=(reg[15]&4)?-1:1,dest_step=(reg[15]&8)?-1:1;
+    for(;reg[18]<0xFFFF;--reg[18]) {
+        const auto value=read_vram(static_cast<std::uint16_t>(reg[16]&0x7FFF));
+        auto& target=(*vram)[reg[17]&0x7FFF];
+        if(target!=value){target=value;++vram_changes;}
+        reg[17]=static_cast<std::uint16_t>(reg[17]+dest_step);reg[16]=static_cast<std::uint16_t>(reg[16]+source_step);
+        ++dma_words;
+    }
+    recorder_dma_requested=0;
+    if(reg[15]&2){status|=16;irq1=true;}
 }
 void Vdc::vblank_dma() {
     if(satb_armed || (reg[15]&16)) {satb_armed=false;satb_pending=1024;}

@@ -136,6 +136,9 @@ void Vdc::line_tick() {
         video.latch_mode(*this);sprite_mode=reg[9];
         r.v_state=3; r.v_remaining=static_cast<int>(r.vertical[3]);
     } else if(r.line==r.total_lines-1) r.vsync=true;
+    // PCEHawk runs a pending VRAM-VRAM DMA after the finished line's cycles,
+    // before ScanLine++, when that line was outside active display.
+    if(recorder_profile==RecorderProfile::pcehawk_2_3_1)recorder_dma_line(r.line);
     if(++r.line==r.total_lines) { r.line=0; ++r.frames; }
     r.hsync=true;
     if(recorder_profile==RecorderProfile::pcehawk_2_3_1 && !r.line)

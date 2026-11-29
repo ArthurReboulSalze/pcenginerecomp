@@ -13,6 +13,12 @@ movie plays correctly in its recording core before diagnosing a different
 runtime. Inspect the emulator's movie-to-controller path as well as its CPU
 and device implementation; a video is an outcome reference, not an input log.
 
+Synchronization is not required for coverage discovery. A checkpoint replay
+sweep counts whatever code the movie actually executes and reports long
+stretches without new code as probable desynchronization instead of cutting
+the movie ([movie stagnation](CHECKPOINT_REPLAY.md#movie-stagnation-is-a-report-not-a-cut)).
+Synchronize when the claim is about the movie's own playthrough.
+
 ## Recorder compatibility is part of the experiment
 
 Keep the original movie, its core/version, sync settings, controller types,

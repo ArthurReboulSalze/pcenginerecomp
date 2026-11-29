@@ -112,6 +112,29 @@ to bypass package limits. Long input sequences and slow hosts can hit a deadline
 before a complete chunk; interrupted work remains failed rather than accepted
 as a completed trial.
 
+### Movie stagnation is a report, not a cut
+
+The baseline replays the whole imported movie. When a long stretch of it
+executes no new code, the movie has probably stopped matching the game: a
+desynchronized TAS usually leaves the player stuck on a menu, a death loop or
+a wall. The baseline result carries a `movie_stagnation` record with every
+stretch of at least `--movie-stagnation-frames` guest frames (default 36000,
+ten minutes at 60 fps) without a newly executed identity, the longest such
+stretch and `probably_desynced`. Stretch bounds are chunk boundaries, like the
+trial stagnation timer above.
+
+This follows deepeel's `--tas-stall` heuristic. It is evidence for a reader,
+not a stopping rule: the movie still runs to its declared end, its coverage is
+still counted, and branch seeds are still cut along it. Coverage does not need a
+synchronized movie; a desynchronized one simply contributes less. A flagged
+movie is a reason to check synchronization before using it to judge the game's
+behavior ([Synchronizing an external TAS](TAS_SYNCHRONIZATION.md)). A movie
+that sits in one area by design can also trip the threshold, so the flag never
+proves desynchronization either.
+
+Experiments initialized before this setting existed omit the record and
+resume unchanged.
+
 Add `--reference` for interpreter discovery; omit it to exercise the configured
 native/hybrid path. Fallback and guard misses remain explicit. This switch does
 not qualify generated code. Feed useful original captures through the supported

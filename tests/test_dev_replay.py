@@ -104,6 +104,31 @@ class ReplayTests(unittest.TestCase):
         replay.run(directory,lambda *a:self.fail('Completed resume ran new guest'))
         self.assertEqual(len(self.calls),10)
 
+    def test_movie_stagnation_flags_a_lost_movie_without_cutting_it(self):
+        # The authored baseline finds its only new code in frame 1, then idles.
+        flagged=replay.run(self.start('flagged',movie_stagnation_frames=1),self.runner)
+        report=flagged['results'][0]['movie_stagnation']
+        self.assertEqual(report['stretches'],[[1,2]]);self.assertTrue(report['probably_desynced'])
+        self.assertEqual((report['threshold_frames'],report['longest_frames']),(1,1))
+        self.assertEqual(flagged['results'][0]['stop_reason'],'recording_end')  # the movie still ran to the end
+        self.assertEqual(flagged['status'],'complete');self.assertEqual(flagged['accepted_trials'],9)
+        quiet=replay.run(self.start('quiet',movie_stagnation_frames=5),self.runner)['results'][0]['movie_stagnation']
+        self.assertEqual(quiet['stretches'],[]);self.assertFalse(quiet['probably_desynced'])
+        self.assertTrue(all('movie_stagnation' not in r for r in flagged['results'][1:]))
+        default=json.loads((self.start('default')/'config.json').read_bytes())
+        self.assertEqual(default['movie_stagnation_frames'],36000)
+        for bad in (0,True,replay.MAX_FRAMES+1):
+            with self.subTest(bad=bad),self.assertRaises(ValueError):self.start(f'bad{bad}',movie_stagnation_frames=bad)
+
+    def test_experiments_without_movie_stagnation_still_validate_and_omit_it(self):
+        directory=self.start('legacy');config=json.loads((directory/'config.json').read_bytes())
+        config.pop('movie_stagnation_frames');replay._config(config)
+        _,request=replay._request(config,replay._initial(config),0)
+        self.assertNotIn('movie_stagnation_frames',request)
+        self.assertIsNone(replay.movie_stagnation([[0,10]],None))
+        self.assertEqual(replay.movie_stagnation([],7),dict(threshold_frames=7,longest_frames=0,stretches=[],
+            probably_desynced=False,meaning=replay.movie_stagnation([],7)['meaning']))
+
     def test_default_four_each_is_twelve_trials_per_seed(self):
         directory=self.start(seed_interval_frames=2,trials_per_cohort=4)
         state=replay.run(directory,self.runner)
@@ -248,7 +273,7 @@ class ReplayTests(unittest.TestCase):
         type(self).large_evidence=dict(original_bytes=bound['size_bytes'],original_sha256=bound['sha256'],chunks=count,frames_per_case=extent)
         final=dict(retired_instructions=extent,observations=[dict(source,native_hits=extent)])
         first=replay._novelty(replay._stream_chunks(bound),set(),final,request,recording)
-        self.assertEqual(first[0],extent);self.assertEqual(first[-1],count);self.assertEqual(len(first[3]),1)
+        self.assertEqual(first[0],extent);self.assertEqual(first[4],count);self.assertEqual(len(first[3]),1)
         # Independent overlapping case: all raw hit counts retained, no fresh keys.
         with path.open('r+b') as stream:
             prefix=stream.readline();changed=prefix.replace(b'"new_keys":1',b'"new_keys":0')

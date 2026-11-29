@@ -81,7 +81,7 @@ def _config(value):
     fields={'format','schema','binding','controller','seed','recording','original_recording',
             'baseline_start_frame','baseline_frames','seed_interval_frames','trials_per_cohort',
             'random_seed','limits'}
-    require(type(value) is dict and set(value)==fields and value['format']==FORMAT
+    require(type(value) is dict and fields<=set(value)<=fields|{'movie_stagnation_frames'} and value['format']==FORMAT
             and type(value['schema']) is int and value['schema']==2,'Invalid replay configuration')
     ex._binding(value['binding'])
     require(value['controller']==_helpers(),'Replay controller changed')
@@ -98,6 +98,8 @@ def _config(value):
     trials=integer(value['trials_per_cohort'],1,32,'trials_per_cohort')
     require(seeds*trials*len(inputs.COHORTS)<=MAX_TRIALS,'Trial capacity exceeded')
     integer(value['random_seed'],0,(1<<64)-1,'random_seed')
+    if 'movie_stagnation_frames' in value:
+        integer(value['movie_stagnation_frames'],1,MAX_FRAMES,'movie_stagnation_frames')
     _limits(value['limits'])
     require(math.ceil(length/value['limits']['chunk_frames'])+seeds<=MAX_CHUNKS
             and math.ceil(value['limits']['max_frames']/value['limits']['chunk_frames'])<=MAX_CHUNKS,
@@ -110,7 +112,7 @@ def initialize(directory, *, binding, seed_checkpoint, recording_path,
                baseline_start_frame=0, baseline_frames=None, seed_interval_frames=300,
                trials_per_cohort=4, random_seed=1, chunk_frames=300, min_frames=18000,
                stagnation_frames=1800, max_frames=36000, min_wall_seconds=0,
-               max_wall_seconds=600, max_identities=65536, hold_frames=30):
+               max_wall_seconds=600, max_identities=65536, hold_frames=30, movie_stagnation_frames=36000):
     """Create an immutable replay experiment. Frames and wall seconds are distinct.
 
     The initial supplied checkpoint joins the bank alongside periodic/end cuts.
@@ -128,6 +130,7 @@ def initialize(directory, *, binding, seed_checkpoint, recording_path,
     integer(baseline_frames,1,recording['frame_count']-baseline_start_frame,'baseline_frames')
     integer(seed_interval_frames,1,MAX_FRAMES,'seed_interval_frames')
     integer(trials_per_cohort,1,32,'trials_per_cohort');integer(random_seed,0,(1<<64)-1,'random_seed')
+    integer(movie_stagnation_frames,1,MAX_FRAMES,'movie_stagnation_frames')
     require(1+math.ceil(baseline_frames/seed_interval_frames)<=MAX_SEEDS,'Seed-bank capacity exceeded')
     require((1+math.ceil(baseline_frames/seed_interval_frames))*trials_per_cohort*len(inputs.COHORTS)
             <=MAX_TRIALS,'Trial capacity exceeded')
@@ -142,7 +145,8 @@ def initialize(directory, *, binding, seed_checkpoint, recording_path,
     config=dict(format=FORMAT,schema=2,binding=copy.deepcopy(binding),controller=_helpers(),seed=seed,
         recording=copied,original_recording=original,baseline_start_frame=baseline_start_frame,
         baseline_frames=baseline_frames,seed_interval_frames=seed_interval_frames,
-        trials_per_cohort=trials_per_cohort,random_seed=random_seed,limits=limits)
+        trials_per_cohort=trials_per_cohort,random_seed=random_seed,limits=limits,
+        movie_stagnation_frames=movie_stagnation_frames)
     _config(config);write(directory/'config.json',config)
     state=_initial(config);_save(directory,state)
     return state
@@ -271,7 +275,7 @@ def _stream_chunks(bound):
 
 def _novelty(chunks,known,final_capture,request,recording):
     limits=request['limits'];baseline=request['kind']=='baseline'
-    seen=set();last=0;frames=0;previous_wall=0;previous_retired=0;count=0;summary=None
+    seen=set();last=0;frames=0;previous_wall=0;previous_retired=0;count=0;summary=None;gaps=[]
     final={_key(row):row for row in final_capture['observations']}
     timeline=inputs.InputTimeline(recording);offset=request['recording_start']
     for index,chunk in enumerate(chunks):
@@ -303,7 +307,9 @@ def _novelty(chunks,known,final_capture,request,recording):
             if key not in known:fresh.add(key)
         require(len(seen)==summary['identity_count'],'Stored identity append extent differs')
         require(type(chunk['new_keys']) is int and chunk['new_keys']==len(fresh),'Novelty accounting differs from actual bytes')
-        if fresh:last=frames
+        if fresh:
+            if frames-extent-last>0:gaps.append([last,frames-extent])
+            last=frames
         known.update(fresh);require(len(known)<=limits['max_identities'],'Executed identity union exceeds bound')
         count+=1
     require(count,'Replay executed no chunks')
@@ -313,7 +319,23 @@ def _novelty(chunks,known,final_capture,request,recording):
     for name,hits in [('native_instructions','native_hits'),('interpreted_instructions','interpreted_hits')]:
         require(summary[name]==sum(row[hits] for row in final_capture['observations']),
                 'Final capture tier differs from final paused novelty epoch')
-    return frames,previous_wall,last,known,count
+    if frames>last:gaps.append([last,frames])
+    return frames,previous_wall,last,known,count,gaps
+
+
+def movie_stagnation(gaps, threshold):
+    """deepeel-style desync signal for a movie replay: long stretches with no new code.
+
+    A movie is never cut short for this; it is a diagnostic. A stretch counts
+    when no new executed identity appeared for at least ``threshold`` frames.
+    """
+    if threshold is None:
+        return None
+    long=[[start,end] for start,end in gaps if end-start>=threshold]
+    return dict(threshold_frames=threshold,longest_frames=max((end-start for start,end in gaps),default=0),
+                stretches=long,probably_desynced=bool(long),
+                meaning='No new executed code for at least threshold frames: the movie is probably '
+                        'desynced or the game is idling. Coverage up to and after it is kept.')
 
 
 def _saved(entry,before,case):
@@ -361,7 +383,7 @@ def _validate_result(raw,case,parent,recording,request,known):
         require(after['host'][name]-before['host'][name]==window[name]
                 and sum(row[hits] for row in capture['observations'])==window[name],'Replay fresh work differs')
     require(after['ticks']-before['ticks']==window['ticks'],'Replay tick window differs')
-    frames,last_chunk_wall,last,union,chunk_count=_novelty(
+    frames,last_chunk_wall,last,union,chunk_count,gaps=_novelty(
         _stream_chunks(raw['chunk_trace']),set(known),capture,request,recording)
     require(chunk_count==raw['chunk_count'],'Replay chunk count differs from original trace')
     wall=_number(raw['elapsed_seconds'],last_chunk_wall,86400+600,'stop decision wall seconds')
@@ -393,13 +415,18 @@ def _validate_result(raw,case,parent,recording,request,known):
         stop_reason=reason,elapsed_seconds=wall,last_novel_frame=last,simulated_frames=frames,
         minimum_frames_met=frames>=request['limits']['min_frames'],
         minimum_wall_met=wall>=request['limits']['min_wall_seconds'],source_identity_count=len(capture['observations']),
-        new_source_keys=len(union-set(known)),guard_misses=final['guard_misses'],imported_work_is_fresh=False),union
+        new_source_keys=len(union-set(known)),guard_misses=final['guard_misses'],imported_work_is_fresh=False,
+        # Only experiments created with a movie-stagnation threshold carry this
+        # field, so earlier experiments still resume byte-for-byte.
+        **({'movie_stagnation':movie_stagnation(gaps,request['movie_stagnation_frames'])}
+           if request['kind']=='baseline' and request.get('movie_stagnation_frames') is not None else {})),union
 
 
 def _request(config,state,job):
     if job==0:
+        extra={'movie_stagnation_frames':config['movie_stagnation_frames']} if 'movie_stagnation_frames' in config else {}
         return config['seed'],dict(kind='baseline',recording_start=config['baseline_start_frame'],
-            frames=config['baseline_frames'],seed_interval_frames=config['seed_interval_frames'],limits=config['limits'])
+            frames=config['baseline_frames'],seed_interval_frames=config['seed_interval_frames'],limits=config['limits'],**extra)
     index=job-1;per_seed=config['trials_per_cohort']*len(inputs.COHORTS)
     seed=state['seeds'][index//per_seed];cohort=inputs.COHORTS[(index%per_seed)//config['trials_per_cohort']]
     return seed['checkpoint'],dict(kind='trial',recording_start=seed['input_frame'],frames=config['limits']['max_frames'],
@@ -697,7 +724,7 @@ def main(argv=None):
     p.add_argument('--seed',type=Path);p.add_argument('--recording',type=Path)
     for name,default in [('baseline-start-frame',0),('seed-interval-frames',300),('trials-per-cohort',4),('random-seed',1),
                          ('chunk-frames',300),('min-frames',18000),('stagnation-frames',1800),('max-frames',36000),
-                         ('max-identities',65536),('hold-frames',30)]:p.add_argument('--'+name,type=int,default=default)
+                         ('max-identities',65536),('hold-frames',30),('movie-stagnation-frames',36000)]:p.add_argument('--'+name,type=int,default=default)
     p.add_argument('--baseline-frames',type=int);p.add_argument('--min-wall-seconds',type=float,default=0);p.add_argument('--max-wall-seconds',type=float,default=600)
     p.add_argument('--reference',action='store_true');p.add_argument('--capture-limit',type=int,default=65536)
     p.add_argument('--max-trials',type=int);p.add_argument('--recover-interrupted',action='store_true')
@@ -705,12 +732,15 @@ def main(argv=None):
     if a.seed is not None:
         require(a.recording is not None,'Initialization requires recording')
         options={k:getattr(a,k) for k in ('baseline_start_frame','baseline_frames','seed_interval_frames','trials_per_cohort','random_seed',
-            'chunk_frames','min_frames','stagnation_frames','max_frames','min_wall_seconds','max_wall_seconds','max_identities','hold_frames')}
+            'chunk_frames','min_frames','stagnation_frames','max_frames','min_wall_seconds','max_wall_seconds','max_identities','hold_frames',
+            'movie_stagnation_frames')}
         initialize(a.directory,binding=package_binding(a.descriptor,a.build),seed_checkpoint=a.seed,recording_path=a.recording,**options)
     else:require(read(a.directory/'config.json')['binding']==package_binding(a.descriptor,a.build),'Resume selects another package')
     state=run(a.directory,ReplayTCPRunner(a.descriptor,a.build,reference=a.reference,capture_limit=a.capture_limit),
               max_trials=a.max_trials,recover_interrupted=a.recover_interrupted)
-    print(json.dumps(dict(status=state['status'],trials=state['accepted_trials'],seeds=len(state['seeds']),identities=len(state['coverage']))))
+    baseline=state['results'][0] if state['results'] else {}
+    print(json.dumps(dict(status=state['status'],trials=state['accepted_trials'],seeds=len(state['seeds']),identities=len(state['coverage']),
+                          movie_stagnation=baseline.get('movie_stagnation'))))
     return 0 if state['status'] in ('pending','complete') else 2
 
 

@@ -64,9 +64,14 @@ def sha(value):
     return value
 
 
-def encode_plans(plans, *, reference=False):
-    """Encode one bounded K-candidate request, without arbitrary JSON execution."""
+def encode_plans(plans, *, reference=False, novelty=False):
+    """Encode one bounded K-candidate request, without arbitrary JSON execution.
+
+    ``novelty`` selects PBR2, which asks the host to count each candidate's
+    executed source identities and those new to this branch session.
+    """
     require(type(reference) is bool, 'Branch reference selection requires boolean')
+    require(type(novelty) is bool, 'Branch novelty selection requires boolean')
     require(type(plans) is list and 1 <= len(plans) <= 32, 'Expected 1..32 branches')
     first = plans[0]
     observations, checks, limits = first['observations'], first['checks'], first['limits']
@@ -84,7 +89,7 @@ def encode_plans(plans, *, reference=False):
     integer(wall, 1, 60000, 'batch wall deadline')
     frame_bound = max(sum(s['frames'] for s in p['steps']) for p in plans)
     integer(frame_bound, 1, 600, 'frame bound')
-    packet = bytearray(b'PBR1')
+    packet = bytearray(b'PBR2' if novelty else b'PBR1')
     packet.extend(struct.pack('<7BQQIII', 2 if reference else 1, len(plans), len(observations),
         len(checks['invariants']), len(checks['goals']), len(checks['reject']), len(checks['terminal']),
         integer(limits['instructions'], 1, 100000000, 'instruction bound'),
@@ -105,19 +110,20 @@ def encode_plans(plans, *, reference=False):
             require(type(step['masks']) is list and len(step['masks']) == 5, 'Five masks required')
             packet.extend(struct.pack('<I5H', integer(step['frames'], 1, 600, 'run frames'),
                 *(integer(m, 0, 4095, 'button mask') for m in step['masks'])))
-    require(len(packet) <= 3000, 'Branch payload exceeds 3000 bytes; reduce batch/run counts')
+    require(len(packet) <= 3000 + novelty, 'Branch payload exceeds 3000 bytes; reduce batch/run counts')
     return packet.hex()
 
 
 class TCPBranchBackend:
     """A sole controller owns this client's process-local seed and child handles."""
-    def __init__(self, client, *, bindings, reference=False):
+    def __init__(self, client, *, bindings, reference=False, novelty=False):
         require(type(bindings) is dict and set(bindings) == {'checkpoint_identity', 'seed_core_sha256'},
                 'Branch policy needs checkpoint_identity and seed_core_sha256')
         for value in bindings.values():
             sha(value)
         require(type(reference) is bool, 'Branch reference selection requires boolean')
-        self.client, self.reference = client, reference
+        require(type(novelty) is bool, 'Branch novelty selection requires boolean')
+        self.client, self.reference, self.novelty = client, reference, novelty
         self._expected = dict(bindings)
         self.bindings = {}
         self.session = None
@@ -167,7 +173,7 @@ class TCPBranchBackend:
 
     def evaluate(self, base_handle, plans):
         require(base_handle in self.handles, 'Unknown branch base')
-        payload = encode_plans(plans, reference=self.reference)
+        payload = encode_plans(plans, reference=self.reference, novelty=self.novelty)
         # Avoid the ordinary30s client default interrupting a bounded60s batch.
         require(self.client.timeout >= 65, 'Branch client timeout must be at least 65 seconds')
         data = self._reply('branch_batch', handle=base_handle, payload=payload)
@@ -206,7 +212,16 @@ class TCPBranchBackend:
         return converted
 
     def _result(self, row, plan):
-        require(set(row) == RESULT_FIELDS, 'Unexpected branch result fields')
+        require(set(row) == RESULT_FIELDS | ({'novelty'} if self.novelty else set()), 'Unexpected branch result fields')
+        novelty = None
+        if self.novelty:
+            novelty = row['novelty']
+            require(type(novelty) is dict and set(novelty) == {'distinct', 'novel', 'unreadable', 'complete'},
+                    'Invalid branch novelty')
+            for name in ('distinct', 'novel', 'unreadable'):
+                integer(novelty[name], 0, 2**64-1, 'novelty '+name)
+            require(novelty['novel'] <= novelty['distinct'] and type(novelty['complete']) is bool,
+                    'Inconsistent branch novelty')
         for name in RESULT_FIELDS - {'stop', 'detail', 'handle', 'core_sha256', 'samples'}:
             integer(row[name], 0, 2**64-1, name)
         if row['handle'] is not None:
@@ -247,7 +262,8 @@ class TCPBranchBackend:
                       for o, v in zip(observations, sample['values'])}
             samples.append(dict(frame=index, observations=values))
         require(samples, 'Branch has no initial observation')
-        return dict(handle=row['handle'], outcome=outcome, observations=samples[-1]['observations'],
+        extra = {} if novelty is None else dict(novelty=dict(novelty))
+        return dict(handle=row['handle'], outcome=outcome, observations=samples[-1]['observations'], **extra,
                     samples=samples, work=dict(native=row['fresh_native'],
                         interpreted=row['fresh_interpreted'], frames=row['advanced_frames'],
                         ticks=row['fresh_ticks']), detail=row['detail'],

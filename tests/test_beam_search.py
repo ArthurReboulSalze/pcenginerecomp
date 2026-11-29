@@ -88,6 +88,30 @@ class BeamTests(unittest.TestCase):
         self.assertEqual(result['selected_actions'], ['slow']*3)
         self.assertEqual(result['candidates'][0]['score'], [-2, 10])
 
+    def test_novelty_terms_rank_new_code_and_are_policy_gated(self):
+        class NoveltyBackend(Backend):
+            # 'fast' reaches more never-seen code than 'slow' despite equal RAM progress.
+            def evaluate(self, base, plans):
+                rows = super().evaluate(base, plans)
+                for plan, row in zip(plans, rows):
+                    novel = 5 if plan['id'] == 'fast' else 1
+                    row['novelty'] = dict(distinct=novel+2, novel=novel, unreadable=0, complete=True)
+                return rows
+        p = policy(); p['novelty'] = True
+        p['score'] = [dict(name='novel_identities', direction='max')]
+        p['limits']['depth'] = 1
+        result = beam.search(NoveltyBackend(p), 'seed', p)
+        self.assertEqual(result['selected_actions'], ['fast'])
+        self.assertEqual(sorted(c['score'] for c in result['candidates']), [[1], [5]])
+        for bad in (dict(policy(), score=[dict(name='novel_identities', direction='max')]),
+                    dict(policy(), novelty='yes'),
+                    dict(policy(), novelty=True, observations=[dict(name='novel_identities', address=0x100000, bytes=1)])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                beam.validate_policy(bad)
+        missing = beam.search(Backend(p), 'seed', p)  # novelty policy, backend omitted novelty
+        self.assertNotEqual(missing['status'], 'goal')
+        self.assertFalse(missing['accounting_complete'])
+
     def test_goal_is_all_of_and_hard_constraint_precedes_goal(self):
         p = policy(); p['checks']['goals'] = [dict(name='progress', op='ge', value=4),
                                             dict(name='health', op='eq', value=10)]

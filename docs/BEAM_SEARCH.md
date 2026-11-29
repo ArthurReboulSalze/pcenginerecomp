@@ -131,11 +131,19 @@ They are controller evidence, not retail-game, hardware, or external-TAS proof.
 ## Paused TCP host
 
 Start a separate source-bound headless package with `--dev-branches on`, its own
-checkpoint directory, and network pause. Active capture, WAV output, scripted
-inputs and title adapters are excluded from the clone contract. Do not attach to
-another controller's guest. The CLI does not launch, quit, play, or change a host.
-Recorder-compatible TAS replay and branch search currently use separate sessions;
-the branch API excludes bound input scripts and that recorder profile.
+checkpoint directory, and network pause. Active capture, WAV output and title
+adapters are excluded from the clone contract. Do not attach to another
+controller's guest. The CLI does not launch, quit, play, or change a host.
+
+A session may bind an input script and the `pcehawk-2.3.1` recorder profile:
+play a TAS to a frame, pause, and branch from there. The script drives only the
+live host loop; candidates run on CORE clones with their own inputs, and the
+live CORE/HOST are byte-checked before and after, so the paused route continues
+exactly as it would have without branching. Clones are decoded with the live
+bus configuration, so they run under the same recorder profile. In that profile
+every candidate run must keep P1 within the standard two-button pad (mask 0..255)
+and P2..P5 unplugged (zero); a batch that breaks this is refused before any
+candidate runs.
 
 ```text
 python scripts/dev_beam.py --port 55001 --policy consumer-policy.json --output new-search.json
@@ -159,9 +167,28 @@ by the branch transport documentation and its typed validation.
 For a reviewed consumer, `project.prepare_launch(..., dev_port=0,
 start_paused=True, checkpoint_dir=private_directory, reference_enabled=True,
 dev_branches=True)` returns the opt-in argv. Use a headless build; desktop,
-bound input scripts, title adapters, capture/bus observers, WAV and BRAM export
-are refused. This first version searches declared RAM observations; it does not
-collect source-identity novelty inside speculative branches.
+title adapters, capture/bus observers, WAV and BRAM export are refused; a bound
+input script and the recorder profile are allowed.
+
+## Ranking by new code
+
+A policy with `"novelty": true` may use two extra score terms besides its RAM
+observations: `novel_identities` and `distinct_identities`. The TCP backend then
+sends `PBR2` requests (a flags byte after the magic; `PBR1` is unchanged), and the
+host records, per candidate, every executed source identity (logical PC, all
+eight MPR bytes, exact instruction bytes). Each result carries `novelty`:
+`distinct` identities that candidate retired, how many were `novel` (never seen
+by this branch session), `unreadable` fetches, and whether the counts are
+`complete` (at most 65,536 identities per candidate).
+
+Each candidate is measured only against identities from **earlier committed
+batches**, not against its siblings, so a batch ranks fairly. Only a fully
+committed batch extends the session's seen set (bounded at 4,194,304); a refused
+or failed batch leaves it unchanged, like endpoint handles. A policy scoring
+`[{"name": "novel_identities", "direction": "max"}]` therefore pushes the beam
+toward code the session has not executed yet. Novelty is diagnostic: it counts
+identities, it is not a capture to compile from, and a candidate's new code still
+needs ordinary capture and native qualification.
 
 The launch-plan CLI also accepts `--dev-branches` alongside `--dev-port`,
 `--start-paused` and `--checkpoint-dir`. Start its reviewed argv in a separate

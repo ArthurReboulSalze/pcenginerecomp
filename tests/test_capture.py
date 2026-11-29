@@ -339,9 +339,14 @@ class CaptureTests(unittest.TestCase):
 
     def test_runtime_length_table_matches_all_decoder_opcodes(self):
         import re
-        header=(Path(__file__).resolve().parent.parent/'runtime/include/pce/code_capture.hpp').read_text()
+        include=Path(__file__).resolve().parent.parent/'runtime/include/pce'
+        header=(include/'runtime.hpp').read_text()
         match=re.search(r'lengths\{([0-9,]+)\}',header)
         self.assertIsNotNone(match)
+        # Capture and branch novelty share this one table; no private copy may drift.
+        capture=(include/'code_capture.hpp').read_text()
+        self.assertIn('instruction_length(',capture)
+        self.assertIsNone(re.search(r'lengths\{[0-9,]+\}',capture))
         lengths=[int(value) for value in match.group(1).split(',')]
         self.assertEqual(len(lengths),256)
         for opcode,length in enumerate(lengths):

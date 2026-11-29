@@ -122,13 +122,12 @@ public:
         if(checkpoint_origin_ && (cpu.ticks<checkpoint_origin_->ticks ||
            cpu.native_steps<checkpoint_origin_->native_steps || cpu.interpreter_steps<checkpoint_origin_->interpreter_steps))
             throw Fault("code capture precedes checkpoint origin");
-        static constexpr std::array<std::uint8_t,256> lengths{2,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,2,2,2,2,2,1,3,1,1,3,3,3,3,3,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,1,2,2,2,2,1,3,1,1,3,3,3,3,1,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,2,1,2,2,2,1,3,1,1,1,3,3,3,1,2,1,1,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,7,2,2,2,2,1,3,1,1,3,3,3,3,2,2,1,3,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,4,2,2,2,2,1,3,1,1,3,3,3,3,2,2,2,3,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,4,2,2,2,2,1,3,1,1,3,3,3,3,2,2,1,7,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,7,1,2,2,2,1,3,1,1,1,3,3,3,2,2,1,7,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,7,1,2,2,2,1,3,1,1,1,3,3,3};
         Pending pending;
         pending.native_before=cpu.native_steps;pending.interpreted_before=cpu.interpreter_steps;
         auto& key=pending.identity;key.pc=cpu.pc;key.mpr=cpu.mpr;
         auto opcode=bus.peek(Bus::physical(cpu,cpu.pc));
         if(!opcode) return pending;
-        key.length=lengths[*opcode];key.data[0]=*opcode;
+        key.length=instruction_length(*opcode);key.data[0]=*opcode;
         for(unsigned i=1;i<key.length;++i) {
             auto byte=bus.peek(Bus::physical(cpu,static_cast<std::uint16_t>(cpu.pc+i)));
             if(!byte) return pending;

@@ -36,15 +36,21 @@ const char* branch_stop_name(BranchStop s) {
     }return "invalid";
 }
 BranchRequest decode_branch_request(std::span<const std::uint8_t> bytes) {
-    require(bytes.size()<=3000,"branch payload exceeds 3000 bytes");
+    require(bytes.size()<=3001,"branch payload exceeds 3000 bytes plus flags");
     std::size_t pos=0;
     const auto read=[&](unsigned width) {
         require(width<=bytes.size()-pos,"truncated branch payload");
         std::uint64_t value=0;for(unsigned i=0;i<width;++i)value|=std::uint64_t(bytes[pos++])<<(8*i);
         return value;
     };
-    require(read(4)==0x31524250,"unsupported branch payload");
-    BranchRequest r;const auto policy=read(1);require(policy<=2,"invalid branch policy");
+    const auto magic=read(4);
+    require(magic==0x31524250||magic==0x32524250,"unsupported branch payload");
+    BranchRequest r;
+    if(magic==0x32524250) {
+        const auto flags=read(1);require(flags<=1,"unsupported branch payload flags");
+        r.novelty=flags&1;
+    }
+    const auto policy=read(1);require(policy<=2,"invalid branch policy");
     r.policy=policy==0?ExecutionPolicy::native_only:policy==1?ExecutionPolicy::hybrid:ExecutionPolicy::interpreter_only;
     const auto candidates=read(1),observations=read(1),invariants=read(1),goals=read(1),rejects=read(1),terminals=read(1);
     require(candidates<=32&&observations<=32&&invariants+goals+rejects+terminals<=64,"branch payload capacity exceeded");
@@ -68,7 +74,7 @@ BranchRequest decode_branch_request(std::span<const std::uint8_t> bytes) {
     require(pos==bytes.size(),"trailing branch payload bytes");return r;
 }
 std::vector<BranchOutcome> evaluate_branches(std::span<const std::uint8_t> base,
- const Bus& configured,const BranchRequest& r,BranchStep step,BranchClock clock) {
+ const Bus& configured,const BranchRequest& r,BranchStep step,BranchClock clock,const BranchIdentitySet* known) {
     require(!r.candidates.empty()&&r.candidates.size()<=32,"branch candidate count outside 1..32");
     require(r.observations.size()<=32&&r.invariants.size()+r.reject.size()+r.terminal.size()+r.goal.size()<=64,"branch observer capacity exceeded");
     require(r.max_steps&&r.max_steps<=100000000&&r.max_ticks&&r.max_ticks<=2000000000ULL,
@@ -112,6 +118,17 @@ std::vector<BranchOutcome> evaluate_branches(std::span<const std::uint8_t> base,
         require(r.max_ticks<=std::numeric_limits<std::uint64_t>::max()-initial_ticks,"branch tick deadline overflows");
         const auto deadline=initial_ticks+r.max_ticks;
         std::uint64_t next_drain=c.ticks,report_bytes=0,steps=0;
+        BranchIdentitySet seen;
+        const auto identity=[&](BranchIdentity& key) {
+            key.pc=c.pc;key.mpr=c.mpr;
+            const auto opcode=b.peek(Bus::physical(c,c.pc));if(!opcode)return false;
+            key.length=instruction_length(*opcode);key.data[0]=*opcode;
+            for(unsigned i=1;i<key.length;++i) {
+                const auto byte=b.peek(Bus::physical(c,static_cast<std::uint16_t>(c.pc+i)));if(!byte)return false;
+                key.data[i]=*byte;
+            }
+            return true;
+        };
         const auto check_wall=[&] {
             const auto now=clock();const char* cause=nullptr;
             if(now-start>=std::chrono::milliseconds(r.max_wall_ms))cause="operation wall deadline";
@@ -156,11 +173,17 @@ std::vector<BranchOutcome> evaluate_branches(std::span<const std::uint8_t> base,
                     if(c.ticks>=next_drain){drain(b,out);next_drain=c.ticks+20000;}
                     const auto frame=b.vdc.video.sequence(),before_ticks=c.ticks;
                     const auto n=c.native_steps,i=c.interpreter_steps;
+                    BranchIdentity key;const bool readable=r.novelty&&identity(key);
                     const auto result=step(b,c,deadline,r.policy);++steps;
                     if(result!=Exit::executed) {out.stop=result==Exit::budget?BranchStop::tick_limit:BranchStop::execution_failure;
                         out.detail=exit_name(result);running=false;break;}
                     require(c.ticks>before_ticks&&c.native_steps>=n&&c.interpreter_steps>=i&&
                         (c.native_steps-n)+(c.interpreter_steps-i)==1,"branch step must retire exactly one advancing instruction");
+                    if(r.novelty) {
+                        if(!readable)++out.unreadable_identities;
+                        else if(seen.size()<max_branch_candidate_identities)seen.insert(key);
+                        else if(!seen.count(key))out.novelty_complete=false;
+                    }
                     const auto after=b.vdc.video.sequence();
                     if(after<frame||after-frame>1){out.stop=BranchStop::skipped_frame;running=false;break;}
                     if(after!=frame)running=sample();
@@ -174,6 +197,11 @@ std::vector<BranchOutcome> evaluate_branches(std::span<const std::uint8_t> base,
         out.fresh_native=c.native_steps-out.imported_native;out.fresh_interpreted=c.interpreter_steps-out.imported_interpreted;
         out.fresh_guard_misses=c.guard_misses-imported_guard;
         out.fresh_ticks=c.ticks-out.initial_ticks;out.advanced_frames=b.vdc.video.sequence()-out.initial_frame;
+        if(r.novelty) {
+            out.distinct_identities=seen.size();
+            for(const auto& key:seen)if(!known||!known->count(key))out.novel.push_back(key);
+            out.novel_identities=out.novel.size();
+        }
         try {out.endpoint_core=encode_checkpoint(b,c);}catch(const std::exception& e){out.stop=BranchStop::fault;out.detail=e.what();}
         // Includes decoding, observation and serialization overhead. An
         // indivisible instruction is never preempted; its actual samples/work

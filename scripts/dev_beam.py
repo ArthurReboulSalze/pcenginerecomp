@@ -66,7 +66,8 @@ def main(argv=None):
             from scripts.dev_client import DevClient
             from scripts.dev_branches import TCPBranchBackend
             with DevClient(args.port, timeout=args.timeout) as client:
-                backend = TCPBranchBackend(client, bindings=policy['bindings'], reference=args.reference)
+                backend = TCPBranchBackend(client, bindings=policy['bindings'], reference=args.reference,
+                                           **({'novelty': True} if policy.get('novelty') else {}))
                 try:
                     seed = backend.seed()
                     if backend.bindings != policy['bindings']:

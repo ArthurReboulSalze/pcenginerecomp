@@ -17,6 +17,8 @@ FORMAT = 'pce-beam-policy-1'
 REPORT_FORMAT = 'pce-beam-report-1'
 OPS = {'eq', 'ne', 'lt', 'le', 'gt', 'ge'}
 OUTCOMES = {'completed', 'goal', 'invariant', 'terminal', 'fault', 'cap'}
+# Score terms a novelty policy may rank by, mapped to backend novelty fields.
+NOVELTY_TERMS = {'novel_identities': 'novel', 'distinct_identities': 'distinct'}
 
 
 class BeamError(ValueError):
@@ -64,7 +66,9 @@ def _binding(value):
 def validate_policy(value):
     """Validate data-only schema; return a detached canonical policy."""
     _keys(value, ('format', 'bindings', 'observations', 'actions', 'score',
-                  'checks', 'limits'))
+                  'checks', 'limits'), ('novelty',))
+    novelty = value.get('novelty', False)
+    _require(type(novelty) is bool, 'novelty requires a boolean')
     _require(value['format'] == FORMAT, 'Unsupported beam policy')
     _binding(value['bindings'])
     observations = value['observations']
@@ -75,6 +79,7 @@ def validate_policy(value):
         _keys(item, ('name', 'address', 'bytes'))
         _name(item['name'])
         _require(item['name'] not in names, 'Duplicate observation')
+        _require(item['name'] not in NOVELTY_TERMS, 'Observation names may not reuse a novelty score term')
         names.add(item['name'])
         _require(type(item['bytes']) is int and item['bytes'] in (1, 2, 4),
                  'Observation width requires 1, 2 or 4 bytes')
@@ -102,8 +107,8 @@ def validate_policy(value):
              'Expected 1..32 lexicographic score terms')
     for item in value['score']:
         _keys(item, ('name', 'direction'))
-        _require(item['name'] in names and item['direction'] in ('min', 'max'),
-                 'Unknown score observation or direction')
+        _require((item['name'] in names or novelty and item['name'] in NOVELTY_TERMS)
+                 and item['direction'] in ('min', 'max'), 'Unknown score observation or direction')
     _keys(value['checks'], ('invariants', 'reject', 'terminal', 'goals'))
     for kind, predicates in value['checks'].items():
         _require(type(predicates) is list and len(predicates) <= 32,
@@ -165,8 +170,12 @@ class _Node:
     order: int
 
 
-def _score(policy, observations):
-    return tuple(observations[s['name']] * (1 if s['direction'] == 'max' else -1)
+def _score(policy, observations, novelty=None):
+    def value(name):
+        if name in NOVELTY_TERMS and name not in observations:
+            return novelty[NOVELTY_TERMS[name]]
+        return observations[name]
+    return tuple(value(s['name']) * (1 if s['direction'] == 'max' else -1)
                  for s in policy['score'])
 
 
@@ -179,7 +188,14 @@ def _plus(a, b):
 
 
 def _validate_result(result, policy, requested_frames):
-    _keys(result, ('handle', 'outcome', 'observations', 'samples', 'work', 'detail'), ('evidence',))
+    _keys(result, ('handle', 'outcome', 'observations', 'samples', 'work', 'detail'), ('evidence', 'novelty'))
+    _require(('novelty' in result) == bool(policy.get('novelty')), 'Branch novelty presence differs from policy')
+    if 'novelty' in result:
+        _keys(result['novelty'], ('distinct', 'novel', 'unreadable', 'complete'))
+        for name in ('distinct', 'novel', 'unreadable'):
+            _integer(result['novelty'][name], 0, 2**64 - 1, 'Novelty ' + name)
+        _require(result['novelty']['novel'] <= result['novelty']['distinct'] and
+                 type(result['novelty']['complete']) is bool, 'Inconsistent branch novelty')
     if 'evidence' in result:
         _require(type(result['evidence']) is dict, 'Invalid backend evidence')
         canonical(result['evidence'])
@@ -300,7 +316,7 @@ def search(backend, seed_handle, policy, *, clock=time.monotonic):
                             classification = _validate_result(result, policy, frame_count)
                             index = len(report['candidates'])
                             lineage = parent.lineage + (plan['id'],)
-                            score = _score(policy, result['observations'])
+                            score = _score(policy, result['observations'], result.get('novelty'))
                             report['executed_work'] = _plus(report['executed_work'], result['work'])
                             record = dict(index=index, depth=depth, parent=parent.record,
                                           action=plan['id'], lineage=list(lineage), score=list(score),

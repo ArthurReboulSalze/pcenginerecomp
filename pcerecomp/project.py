@@ -1053,8 +1053,11 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
     if dev_branches and (dev_port is None or not start_paused or checkpoint_dir is None
             or runtime['video'] != 'continuous' or runtime['joypad'] not in (2, 6)
             or adapter is not None or code_capture is not None or bus_trace is not None or disc_origin
-            or any(name in files for name in ('input', 'input_script'))):
-        raise ValueError('Branch evaluation requires input-only paused headless TCP/checkpoints without observers or adapters')
+            or 'input' in files):
+        # A bound input script drives only the live host loop; branch candidates
+        # run on CORE clones with their own inputs, so a scripted (TAS) session
+        # can be paused and branched. The live CORE/HOST stay byte-checked.
+        raise ValueError('Branch evaluation requires paused headless TCP/checkpoints without observers, adapters or desktop input profiles')
     if type(start_paused) is not bool or type(memory_write) is not bool:
         raise ValueError('start_paused and memory_write require booleans')
     if start_paused and dev_port is None:

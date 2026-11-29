@@ -132,6 +132,30 @@ void run() {
         check(fail,"truncated binary request accepted");}
     wire.push_back(0);refused=false;try{(void)pce::decode_branch_request(wire);}catch(const pce::Fault&){refused=true;}
     check(refused,"trailing binary request accepted");
+    wire.pop_back();check(!decoded.novelty,"PBR1 selected novelty");
+    // PBR2: a flags byte after the magic; bit 0 selects novelty, others refuse.
+    auto v2=wire;v2[3]='2';v2.insert(v2.begin()+4,1);
+    check(pce::decode_branch_request(v2).novelty,"PBR2 novelty flag lost");
+    v2[4]=0;check(!pce::decode_branch_request(v2).novelty,"PBR2 zero flags selected novelty");
+    v2[4]=2;refused=false;try{(void)pce::decode_branch_request(v2);}catch(const pce::Fault&){refused=true;}
+    check(refused,"unknown PBR2 flag accepted");
+    // Novelty: the authored loop retires one identity (BRA $E000 under the
+    // fixture mapping). It is new against an empty set and not against a set
+    // that already holds it; without novelty nothing is recorded.
+    r=request();r.novelty=true;
+    auto fresh=pce::evaluate_branches(base,m->bus,r);
+    for(const auto& out:fresh) {
+        check(out.stop==pce::BranchStop::complete&&out.distinct_identities==1&&out.novel_identities==1&&
+              out.novel.size()==1&&out.unreadable_identities==0&&out.novelty_complete,"novelty counts wrong");
+        check(out.novel[0].pc==0xE000&&out.novel[0].length==2&&out.novel[0].data[0]==0x80&&out.novel[0].data[1]==0xFE&&
+              out.novel[0].mpr==m->cpu.mpr,"novelty identity differs from the retired instruction");
+    }
+    pce::BranchIdentitySet known{fresh[0].novel[0]};
+    auto again=pce::evaluate_branches(base,m->bus,r,{},{},&known);
+    check(again[0].distinct_identities==1&&again[0].novel_identities==0&&again[0].novel.empty(),"known identity counted as novel");
+    r.novelty=false;auto plain=pce::evaluate_branches(base,m->bus,r);
+    check(plain[0].distinct_identities==0&&plain[0].novel.empty(),"novelty recorded without being requested");
+    check(base==pce::encode_checkpoint(m->bus,m->cpu),"novelty evaluation mutated parent");
 }
 }
 namespace pce {

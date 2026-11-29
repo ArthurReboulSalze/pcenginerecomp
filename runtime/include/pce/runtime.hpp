@@ -436,4 +436,10 @@ Exit step(Bus&, Cpu&, std::uint64_t deadline, ExecutionPolicy);
 // Retained source/API compatibility: false selects native-only, true hybrid.
 Exit step(Bus&, Cpu&, std::uint64_t deadline, bool allow_interpreter=true);
 const char* exit_name(Exit);
+// Encoded HuC6280 instruction length by opcode (1..7 bytes), shared by code
+// capture and branch novelty so both identify instructions identically.
+inline std::uint8_t instruction_length(std::uint8_t opcode) {
+    static constexpr std::array<std::uint8_t,256> lengths{2,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,2,2,2,2,2,1,3,1,1,3,3,3,3,3,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,1,2,2,2,2,1,3,1,1,3,3,3,3,1,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,2,1,2,2,2,1,3,1,1,1,3,3,3,1,2,1,1,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,7,2,2,2,2,1,3,1,1,3,3,3,3,2,2,1,3,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,4,2,2,2,2,1,3,1,1,3,3,3,3,2,2,2,3,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,4,2,2,2,2,1,3,1,1,3,3,3,3,2,2,1,7,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,7,1,2,2,2,1,3,1,1,1,3,3,3,2,2,1,7,2,2,2,2,1,2,1,1,3,3,3,3,2,2,2,7,1,2,2,2,1,3,1,1,1,3,3,3};
+    return lengths[opcode];
+}
 } // namespace pce

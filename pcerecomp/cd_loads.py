@@ -41,6 +41,21 @@ MAX_LOADS = 64
 MAX_MEDIA_BYTES = 4 * 1024 * 1024 * 1024
 MAX_TOTAL_LOAD_BYTES = 64 * 1024 * 1024
 MEDIA_ASSETS = frozenset(('disc', 'toc', 'libchdr'))
+GRAPH_DIGEST = 'canonical-json-sha256-v1'
+
+
+def _graph_digest(graph):
+    """Bind a full analysis graph by its canonical bytes; keep only small diagnostics."""
+    raw = json.dumps(graph, sort_keys=True, separators=(',', ':'), allow_nan=False).encode('utf-8')
+    return dict(record=GRAPH_DIGEST, sha256=hashlib.sha256(raw).hexdigest(), size_bytes=len(raw),
+                summary=graph['summary'], unresolved=graph['unresolved'], overlaps=graph['overlaps'])
+
+
+def _recorded_groups(groups, graph_record):
+    if graph_record is None:
+        return groups
+    return [dict(group, analysis=_graph_digest(group['analysis'])) if 'analysis' in group else group
+            for group in groups]
 
 
 def _resident_bytes(resident):
@@ -461,7 +476,12 @@ def admit(path, source_images, store, snapshot):
         expected.add('analysis')
     if type(document) is dict and 'resident' in document:
         expected.add('resident')
+    if type(document) is dict and 'graph_record' in document:
+        expected.add('graph_record')
     _fields(document, expected, 'CD load declarations')
+    graph_record = document.get('graph_record')
+    if graph_record is not None and (graph_record != GRAPH_DIGEST or 'analysis' not in document):
+        raise ValueError('CD graph digest record requires bounded analysis and its exact contract')
     analysis = _admit_analysis(document['analysis']) if 'analysis' in document else None
     resident = None
     if 'resident' in document:
@@ -487,7 +507,7 @@ def admit(path, source_images, store, snapshot):
         raise ValueError('CD load numeric graph byte bound mismatch')
     derived, instructions, roots, diagnostics, source, bindings = (_derive(bound.value, images, store, analysis) if resident is None
                                                                  else _derive(bound.value, images, store, analysis, resident))
-    if not exact(document['media'], derived['media']) or not exact(document['groups'], derived['groups']):
+    if not exact(document['media'], derived['media']) or not exact(document['groups'], _recorded_groups(derived['groups'], graph_record)):
         raise ValueError('CD load declaration graph disagrees with rederived original media/mapping')
     source['map_sha256'] = bound.sha256
     bindings.update(declarations=_binding(snapshot), **{'member:' + MAP_NAME: _binding(bound)})
@@ -501,7 +521,7 @@ def admit(path, source_images, store, snapshot):
 
 def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, call_depth_limit=None,
             data_ranges=None, instruction_limit=10000, context_limit=256, resident_snapshot=None, resident_ranges=None,
-            vector_ranges=None):
+            vector_ranges=None, graph_record='full'):
     """Derive a closed declaration graph from an explicit numeric map and media.
 
     The optional analysis policy binds all traversal options into the declaration.
@@ -510,9 +530,17 @@ def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, 
     supply no bytes or constants: fetch requires an authenticated group load or
     an explicitly selected resident byte. Selecting residency is a consumer
     assertion, not evidence that these alternative sources were live together.
+
+    ``graph_record='digest'`` stores each analysis graph as the SHA256 and size of
+    its canonical bytes plus its summary, frontiers and overlaps, written compactly.
+    Admission still rederives every graph from the media and requires that digest.
     """
+    if graph_record not in ('full', 'digest'):
+        raise ValueError('graph_record must be full or digest')
     from .discovery import _directory
     analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges)
+    if graph_record == 'digest' and analysis is None:
+        raise ValueError('A digest graph record requires a bounded analysis policy')
     resident = None
     if resident_snapshot is not None or resident_ranges is not None:
         from .resident_sources import admit as admit_resident
@@ -540,8 +568,12 @@ def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, 
         document['resident'] = resident.document
     # The original bounded JSON snapshot already retains the exact admitted
     # bytes. Do not reopen with an unbounded read after an earlier size check.
+    if graph_record == 'digest':
+        document['graph_record'] = GRAPH_DIGEST
+        document['groups'] = _recorded_groups(document['groups'], GRAPH_DIGEST)
     raw = snapshot.raw
-    encoded = (json.dumps(document, indent=2, allow_nan=False) + '\n').encode('utf-8')
+    encoded = ((json.dumps(document, indent=2, allow_nan=False) if graph_record == 'full' else
+                json.dumps(document, separators=(',', ':'), allow_nan=False)) + '\n').encode('utf-8')
     if len(encoded) + len(raw) + _resident_bytes(resident) > MAX_DECLARATION_BYTES:
         raise ValueError('CD load numeric graph exceeds its byte bound')
     store.revalidate()

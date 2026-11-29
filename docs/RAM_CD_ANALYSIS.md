@@ -51,6 +51,18 @@ exact instruction bytes and per-byte load/disc offsets. Each alternative group
 is analyzed separately. Direct-copy hashes and complete media bindings remain
 mandatory; traversal does not infer loaders, decompression or source transforms.
 
+By default `roots.json` stores each group's full traversal graph: every state,
+with per-byte provenance, and every edge. Return-stack contexts multiply states
+over the same code, so a resident-heavy group can exceed the 64 MiB declaration
+bound while deriving fewer than a thousand instructions. `--graph-record digest`
+instead stores each group graph as the SHA256 and byte length of its canonical
+JSON, plus its summary, unresolved frontiers and overlaps, and writes the
+document compactly. Admission still rederives every group from the media and
+requires that exact digest, so it checks the same graph a full record would; only
+the state/edge listing is omitted from the file. Full records remain the default
+and keep their existing bytes. Gap reports and emission use the rederived
+declarations either way.
+
 CD data exclusions can describe canonical standard CD RAM or WRAM absent from a
 particular alternative group. They only remove executable permission; they never
 supply missing bytes. An unloaded target stops. A resident source must itself be

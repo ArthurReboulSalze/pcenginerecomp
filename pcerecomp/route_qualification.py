@@ -17,8 +17,8 @@ under the same plan and SDK source identity:
     and match full WRAM and guest RGB at every endpoint. Then, for each fork,
     restore the native boundary checkpoint and run native, a native repeat and
     the interpreter: native and repeat checkpoints must be byte-identical, all
-    three ledgers equal, and the typed native/interpreter comparison equal with
-    only the four tier counters projected.
+    three ledgers equal, and one atomic typed inspection of the three roles
+    equal (repeat exactly, interpreter with only the four tier counters projected).
 
 This qualifies one named route in this build. It is not whole-game coverage,
 foreign-emulator synchronization or hardware accuracy.
@@ -216,19 +216,18 @@ def status_differences(left, right):
     return differing + sorted('host.'+k for k in left['host'] if k not in TIER_FIELDS and left['host'][k] != right['host'][k])
 
 
-def _typed_compare(descriptor, build_dir, left, right, destination):
-    """Inspection refuses output inside the SDK tree, so work in a temporary directory."""
+def _fork_inspection(descriptor, build_dir, files, destination):
+    """One atomic native/repeat/reference inspection (three backend runs, not seven).
+
+    Inspection refuses output inside the SDK tree, so work in a temporary directory.
+    """
     from . import checkpoint_inspection as typed
     with tempfile.TemporaryDirectory(prefix='pce-route-typed-') as temp:
-        temp = Path(temp)
-        for checkpoint, side in ((left, 'left'), (right, 'right')):
-            typed.inspect_checkpoint(descriptor, build_dir, checkpoint, temp/side,
-                                     expected_checkpoint_sha256=sha256(checkpoint), reference_enabled=True)
-        result = typed.compare_checkpoint_inspections(temp/'left', temp/'right', temp/'compare',
-            expected_left_receipt_sha256=sha256(temp/'left'/'receipt.json'),
-            expected_right_receipt_sha256=sha256(temp/'right'/'receipt.json'), policy='tier-counters')
-        shutil.copytree(temp, destination)
-    _require(result['passed'] and result['equal'], 'Typed native/interpreter checkpoint comparison differs')
+        result = typed.inspect_fork(descriptor, build_dir, Path(temp)/'fork',
+            **{role: (files[role], sha256(files[role])) for role in ('native', 'repeat', 'reference')})
+        shutil.copytree(Path(temp)/'fork', destination)
+    _require(result['passed'] and result['repeat']['equal'], 'Native repeat typed state differs')
+    _require(result['reference']['equal'], 'Typed native/interpreter checkpoint comparison differs')
     return result
 
 
@@ -281,9 +280,9 @@ def qualify(plan, out, source):
         _require(files['native'].read_bytes() == files['repeat'].read_bytes(), 'Native repeat checkpoint differs')
         ledgers = [_ledger(case/role/'capture.jsonl')[2] for role in runs]
         _require(ledgers[0] == ledgers[1] == ledgers[2], 'Fork source-hit ledgers differ')
-        typed = _typed_compare(descriptor, build_dir, files['native'], files['reference'], case/'typed')
+        typed = _fork_inspection(descriptor, build_dir, files, case/'typed')
         forks.append(dict(seed=fork['seed'], frames=fork['frames'], runs=runs, native_sha256=sha256(files['native']),
-                          projected_fields=typed.get('projected_fields'), typed_equal=True))
+                          projected_fields=typed['projected_fields']['reference'], typed_equal=True))
     return dict(cold_native=cold, forks=forks, scope='One named route in this build: zero interpreted instructions and guard '
                 'misses, equal ledgers, equal host status at every boundary apart from the tier fields, equal endpoint '
                 'WRAM/RGB, repeatable forks with equal typed state. Not whole-game coverage or foreign-emulator sync.')

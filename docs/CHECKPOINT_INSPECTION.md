@@ -79,6 +79,32 @@ result**. Component results and original tier counters are retained. The CLI
 returns 0 for equal, 1 for a valid unequal comparison, and 2 for refused/invalid
 input. Inspection returns 0 on success and 2 on refusal.
 
+## Inspect a native/repeat/reference fork at once
+
+Qualifying a fork compares a native checkpoint with its repeat exactly and with
+its interpreter reference under `tier-counters`. Doing that with two pairwise
+comparisons costs seven backend inspections, because each comparison freshly
+re-inspects both inputs. `checkpoint_inspection.inspect_fork(descriptor,
+build_dir, output, native=(path, sha256), repeat=(path, sha256),
+reference=(path, sha256))` does the same work with **three**:
+
+- whole native and repeat checkpoint files must be byte-identical, checked
+  before any backend run;
+- each role is freshly inspected once through `inspect_checkpoint` with the
+  reference tier enabled, so every producer, SDK, input and output gate applies;
+- all three must report one checkpoint identity;
+- native/repeat are compared on the complete CORE and HOST hashes, and
+  native/reference on the tier-neutral CORE and complete HOST hashes;
+- the producer, all three checkpoints and the fresh child artifacts are
+  re-checked before one atomic receipt is published; any failure publishes a
+  failed receipt without `equal`.
+
+The receipt keeps `passed` (completed) separate from `equal`, plus per-pair
+`repeat` and `reference` results, components and the original tier counters.
+`python -m pcerecomp qualify-route` uses it for every fork. It inspects producers
+built by this SDK; it is not a path for re-admitting checkpoints from frozen
+older producers.
+
 ## Scope and preservation
 
 State agreement does not prove native coverage, hardware accuracy, a valid game

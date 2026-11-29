@@ -16,6 +16,7 @@ from .snapshots import SnapshotStore
 FORMAT = 'pce-checkpoint-inspection-receipt-1'
 RUNTIME_FORMAT = 'pce-checkpoint-inspection-1'
 COMPARISON_FORMAT = 'pce-checkpoint-comparison-1'
+FORK_FORMAT = 'pce-checkpoint-fork-inspection-1'
 ROOT = Path(__file__).resolve().parents[1]
 TIER_COUNTERS = ('native_steps', 'interpreter_steps', 'native_block_steps', 'interpreter_block_steps')
 CPU_BYTES = ('a', 'x', 'y', 'sp', 'p', 'mpr_latch', 'irq_sampled')
@@ -292,6 +293,81 @@ def compare_checkpoint_inspections(left_output, right_output, output, *,
         report.update(passed=True, equal=all(components.values()), components=components,
             fresh_inspections=fresh_refs, counters={name: {key: item['runtime']['cpu'][key] for key in TIER_COUNTERS}
                 for name, item in zip(('left', 'right'), fresh)})
+        _publish_receipt(output, owned, report)
+        return report
+    except BaseException as error:
+        _failed(output, owned, report, error)
+        raise
+
+
+def inspect_fork(descriptor, build_dir, output, *, native, repeat, reference,
+                 title_mode='pristine', title_settings=None):
+    """Inspect native, repeat and reference checkpoints once each and compare them.
+
+    ``native``, ``repeat`` and ``reference`` are ``(path, expected_sha256)``.
+    Whole native and repeat checkpoint files must be byte-identical. Each role is
+    inspected exactly once by ``inspect_checkpoint`` (with the reference tier
+    enabled, as a hybrid package requires), so all of its producer, SDK, input
+    and output gates apply. Native/repeat are then compared exactly and
+    native/reference with only the four tier counters projected. Inputs, producer
+    and the fresh child artifacts are re-checked before one atomic receipt is
+    published; any failure publishes a failed receipt and raises.
+    """
+    roles = dict(native=native, repeat=repeat, reference=reference)
+    for name, value in roles.items():
+        if type(value) not in (tuple, list) or len(value) != 2:
+            raise ValueError(f'{name} requires (checkpoint path, expected SHA256)')
+        project._digest(value[1], name+' checkpoint')
+    descriptor, build_dir, output = map(_path, (descriptor, build_dir, output))
+    paths = {name: _path(value[0]) for name, value in roles.items()}
+    _directory(output.parent)
+    if output.exists() or output.is_symlink(): raise ValueError('Fork inspection requires a new output directory')
+    store = SnapshotStore()
+    bound = {name: store.bind(paths[name], expected_sha256=roles[name][1]) for name in roles}
+    if roles['native'][1] != roles['repeat'][1]:
+        raise ValueError('Native and repeat checkpoints are not byte-identical')
+    package = _source(descriptor, build_dir)
+    _protect(output, package, build_dir, *paths.values())
+    report = dict(schema=1, format=FORK_FORMAT, passed=False, diagnostic_only=True, executed=False,
+        restored=False, execution_evidence=False, migration_admitted=False, game_save_validated=False,
+        source=_source_record(descriptor, build_dir, package),
+        checkpoints={name: dict(path=str(paths[name]), sha256=roles[name][1], bytes=bound[name].size_bytes) for name in roles},
+        projected_fields=dict(repeat=[], reference=list(TIER_COUNTERS)), scope=SCOPE)
+    output.mkdir(); info = output.lstat(); owned = info.st_dev, info.st_ino
+    try:
+        store.revalidate(); _owned_directory(output, owned)
+        fresh = {}
+        for name in roles:
+            fresh[name] = inspect_checkpoint(descriptor, build_dir, paths[name], output/name,
+                expected_checkpoint_sha256=roles[name][1], reference_enabled=True,
+                title_mode=title_mode, title_settings=title_settings)
+        identities = {item['runtime']['checkpoint_identity'] for item in fresh.values()}
+        if len(identities) != 1:
+            raise ValueError('Fork roles come from different producer or capability identities')
+        def components(left, right, core):
+            return dict(core=left['runtime'][core] == right['runtime'][core],
+                        host=left['runtime']['host_sha256'] == right['runtime']['host_sha256'])
+        repeat_components = components(fresh['native'], fresh['repeat'], 'core_sha256')
+        reference_components = components(fresh['native'], fresh['reference'], 'tier_neutral_core_sha256')
+        after = _source(descriptor, build_dir)
+        if not _same(_source_record(descriptor, build_dir, after), report['source']):
+            raise ValueError('Producer changed before fork inspection sealing')
+        refs = {}
+        for name, item in fresh.items():
+            path = output/name
+            receipt = store.read_json(path/'receipt.json', max_bytes=1024*1024)
+            if not _same(receipt.value, item): raise ValueError('Fresh inspection receipt changed before sealing')
+            runtime = store.read_json(path/'runtime.json', expected_sha256=item['runtime_receipt_sha256'], max_bytes=64*1024)
+            if not _same(runtime.value, item['runtime']): raise ValueError('Fresh typed report changed before sealing')
+            store.bind(path/'stderr.log', expected_sha256=item['stderr_sha256'])
+            refs[name] = dict(path=str(path/'receipt.json'), sha256=receipt.sha256)
+        for name in roles: _ordinary(paths[name], MAX_CHECKPOINT)
+        store.revalidate(); _owned_directory(output, owned)
+        report.update(passed=True, equal=all(repeat_components.values()) and all(reference_components.values()),
+            repeat=dict(equal=all(repeat_components.values()), components=repeat_components),
+            reference=dict(equal=all(reference_components.values()), components=reference_components),
+            fresh_inspections=refs, counters={name: {key: item['runtime']['cpu'][key] for key in TIER_COUNTERS}
+                                              for name, item in fresh.items()})
         _publish_receipt(output, owned, report)
         return report
     except BaseException as error:

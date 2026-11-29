@@ -386,3 +386,87 @@ class InspectionCliTests(unittest.TestCase):
 
 
 if __name__ == '__main__': unittest.main()
+
+
+class ForkInspectionTests(unittest.TestCase):
+    """#70: native, repeat and reference inspected once each in one operation."""
+    child = InspectionControllerTests.child
+
+    def setUp(self):
+        InspectionControllerTests.setUp(self)
+        self.repeat = self.root/'inputs/repeat.pcec'; self.repeat.write_bytes(self.checkpoint.read_bytes())
+        self.fork_output = self.root/'fork'
+
+    def fork(self, **overrides):
+        roles = dict(native=(self.checkpoint, self.cp_sha), repeat=(self.repeat, sha(self.repeat.read_bytes())),
+                     reference=(self.reference, self.reference_sha))
+        roles.update(overrides)
+        return inspection.inspect_fork(self.descriptor, self.build, self.fork_output, **roles)
+
+    def test_three_backend_inspections_produce_both_comparisons(self):
+        report = self.fork()
+        self.assertEqual(self.run.call_count, 3)  # pairwise compare needs seven for the same case
+        self.assertTrue(report['passed']); self.assertTrue(report['equal'])
+        self.assertEqual(report['repeat'], dict(equal=True, components=dict(core=True, host=True)))
+        self.assertEqual(report['reference'], dict(equal=True, components=dict(core=True, host=True)))
+        self.assertEqual(report['projected_fields'], dict(repeat=[], reference=list(inspection.TIER_COUNTERS)))
+        self.assertEqual(report['counters']['reference']['interpreter_steps'], 17)
+        self.assertFalse(report['execution_evidence']); self.assertFalse(report['migration_admitted'])
+        self.assertEqual(json.loads((self.fork_output/'receipt.json').read_bytes()), report)
+        self.assertEqual(sorted(p.name for p in self.fork_output.iterdir()), ['native', 'receipt.json', 'reference', 'repeat'])
+        self.assertEqual(self.checkpoint.read_bytes(), self.original)
+
+    def test_non_identical_repeat_refuses_before_any_backend_run(self):
+        self.repeat.write_bytes(b'authored different repeat checkpoint')
+        with self.assertRaises(ValueError):
+            self.fork()
+        self.assertEqual(self.run.call_count, 0); self.assertFalse(self.fork_output.exists())
+
+    def test_reference_differences_remain_unequal_but_performed(self):
+        self.reports[self.reference_sha]['host_sha256'] = '1'*64
+        report = self.fork()
+        self.assertTrue(report['passed']); self.assertFalse(report['equal'])
+        self.assertTrue(report['repeat']['equal'])
+        self.assertEqual(report['reference']['components'], dict(core=True, host=False))
+        self.reports[self.reference_sha]['host_sha256'] = 'e'*64
+        self.reports[self.reference_sha]['tier_neutral_core_sha256'] = '2'*64
+        self.fork_output = self.root/'fork-core'
+        self.assertEqual(self.fork()['reference']['components'], dict(core=False, host=True))
+
+    def test_mixed_producer_identity_refuses_with_a_failed_receipt(self):
+        self.reports[self.reference_sha]['checkpoint_identity'] = '9'*64
+        with self.assertRaises(ValueError):
+            self.fork()
+        receipt = json.loads((self.fork_output/'receipt.json').read_bytes())
+        self.assertFalse(receipt['passed']); self.assertNotIn('equal', receipt)
+
+    def test_input_change_during_the_operation_never_passes(self):
+        original = self.child
+        def poisoned(command, **kwargs):
+            result = original(command, **kwargs)
+            if self.run.call_count == 2:
+                self.reference.write_bytes(b'X'*len(self.reference.read_bytes()))
+            return result
+        self.run.side_effect = poisoned
+        with self.assertRaises(ValueError):
+            self.fork()
+        self.assertFalse(json.loads((self.fork_output/'receipt.json').read_bytes())['passed'])
+
+    def test_producer_change_refuses_final_seal(self):
+        changed = (self.checked, dict(self.built, binary_sha256='0'*64), self.binary, 'a'*64)
+        calls = []
+        def source(*args):
+            calls.append(1)
+            return self.package if len(calls) < 5 else changed
+        self._source.side_effect = source
+        with self.assertRaises(ValueError):
+            self.fork()
+        self.assertFalse(json.loads((self.fork_output/'receipt.json').read_bytes())['passed'])
+
+    def test_wrong_digest_or_existing_output_refuse_before_children(self):
+        with self.assertRaises(ValueError):
+            self.fork(reference=(self.reference, '0'*64))
+        self.fork_output.mkdir()
+        with self.assertRaises(ValueError):
+            self.fork()
+        self.assertEqual(self.run.call_count, 0)

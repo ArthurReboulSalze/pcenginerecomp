@@ -133,7 +133,8 @@ silently fall back to another operation.
 | `save_checkpoint` | Required portable `name` ending in `.pcec` | Paused exclusive save inside the startup-selected private directory; requires checkpoint opt-in |
 | `load_checkpoint` | Required portable `name` ending in `.pcec` | Transactional exact-build restore into a fresh paused window; leaves it paused |
 | `capture_summary` | None | Paused code-free capture window, exact execution counts, capacity and completeness/loss |
-| `capture_sources` | Required `offset` 0..65536, `limit` 1..256 and `retired` 0..9007199254740991 | Paused page of retained source addresses, bound to the summary's retirement token |
+| `capture_sources` | Required `offset` 0..configured capture capacity, `limit` 1..256 and `retired` 0..9007199254740991 | Paused code-free page of retained source addresses, bound to the summary's retirement token |
+| `capture_identities` | Same page arguments | Paused schema-2 page including stored historical instruction bytes; private capture opt-in required |
 | `quit` | None | Requests an orderly runner exit and clears network input |
 
 Resize requests require a non-maximized desktop window. The window manager
@@ -310,6 +311,24 @@ matching visible keys. Compare finalized native/interpreter captures using
 the full identity including instruction bytes and combined per-key hits.
 Keep cardinality, local-ID continuity and loss/window checks separate; a
 code-free live view cannot certify an ID-to-byte-variant association.
+
+For byte-accurate online novelty, `capture_identities` is a separate additive
+command. Its capture object has schema 2 and
+`identity_encoding: "stored-instruction-bytes-v1"`; each source row adds `data`,
+an array of 1..7 encoded bytes matching its physical span. These are the exact
+bytes stored when that identity retired, including earlier self-modifying
+variants. The query never rereads current RAM. Original schema-1 source pages
+remain code-free and retain their original response shape.
+
+Both page commands accept offsets through the actual configured collector
+capacity: up to 65,536 in the legacy profile or 1,048,576 in the extended profile.
+The Python client requires explicit `capture_profile='extended'` for the larger
+request bound. Server-side entry bounds and retirement tokens still apply.
+Use `client.capture_identities(offset, limit, retired, capture_profile='extended')`
+or CLI `capture-identities OFFSET LIMIT --retired TOKEN --capture-profile extended`.
+These pages expose private guest code bytes and belong with captures outside
+public commits. They are accumulated identities, not a chronological trace or
+a claim that unseen code cannot execute.
 
 This is accumulated **retired instruction source-span history**, not a chronological
 trace, speculative/failed fetch log or record of data accesses. Safe peeks

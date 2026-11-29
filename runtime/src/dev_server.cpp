@@ -529,7 +529,7 @@ struct DevServer::Impl {
         if (!snapshot.bus_trace_summary)
           throw std::runtime_error("bus-trace inspection unavailable");
         result = "\"bus_trace\":" + snapshot.bus_trace_summary();
-      } else if (cmd == "capture_summary" || cmd == "capture_sources") {
+      } else if (cmd == "capture_summary" || cmd == "capture_sources" || cmd == "capture_identities") {
         fields(cmd == "capture_summary"
                    ? std::initializer_list<std::string_view>{}
                    : std::initializer_list<std::string_view>{"offset", "limit", "retired"});
@@ -544,11 +544,13 @@ struct DevServer::Impl {
           const auto offset = integer("offset", 0, true);
           const auto limit = integer("limit", 0, true);
           const auto retired = integer("retired", 0, true);
-          if (offset > 65536 || limit < 1 || limit > 256)
+          if (snapshot.capture_capacity<1 || snapshot.capture_capacity>1048576 ||
+              offset > snapshot.capture_capacity || limit < 1 || limit > 256)
             throw std::runtime_error("code-capture page out of bounds");
-          if (!snapshot.capture_sources)
+          const auto& inspect=cmd=="capture_identities" ? snapshot.capture_identities : snapshot.capture_sources;
+          if (!inspect)
             throw std::runtime_error("code capture disabled");
-          result = "\"capture\":" + snapshot.capture_sources(
+          result = "\"capture\":" + inspect(
               retired, static_cast<std::uint32_t>(offset), static_cast<std::uint32_t>(limit));
         }
       } else if (cmd == "read_memory" || cmd == "read_memory_block" || cmd == "write_memory") {

@@ -31,6 +31,11 @@ void mixed(const std::filesystem::path& path,bool inspect,pce::CodeCapture::Prof
         require(has(first,"\"source_id\":0,\"pc\":256,\"mpr\":[0,0,0,0,0,0,0,0],\"physical\":[256,257],\"native_hits\":1,\"interpreted_hits\":0"),"first full identity/tier mismatch");
         require(has(second,"\"source_id\":1,\"pc\":256")&&has(second,"\"native_hits\":0,\"interpreted_hits\":1"),"mutation identity merged");
         require(!has(first,"\"data\"")&&!has(second,"\"data\""),"live source bytes disclosed");
+        (*bus.bytes)[0x101]=99; // Queries must use historical identities, not current RAM.
+        const auto identities=capture.sources_json(2,0,256,true);
+        require(has(identities,"\"schema\":2")&&has(identities,"\"identity_encoding\":\"stored-instruction-bytes-v1\""),"identity page contract missing");
+        require(has(identities,"\"data\":[169,1]")&&has(identities,"\"data\":[169,2]")&&!has(identities,"\"data\":[169,99]"),"historical byte variants replaced by current RAM");
+        (*bus.bytes)[0x101]=2;
         require(has(first,"\"next_offset\":1,\"done\":false")&&has(second,"\"next_offset\":2,\"done\":true"),"page boundaries mismatch");
         require(capture.summary_json()==stable&&contents(path).empty(),"inspection mutated capture or finalized file");
         rejects([&]{capture.sources_json(1,0,1);});
@@ -86,6 +91,7 @@ void extended(const std::filesystem::path& path) {
     require(has(summary,"\"dropped_instructions\":2,\"unreadable_instructions\":0,\"complete\":false"),"extended drop boundary");
     require(has(summary,"\"capture_schema\":2,\"capture_format\":\"pce-code-capture-2\""),"extended live profile metadata");
     require(has(capture.sources_json(65540,65536,1),"\"source_id\":65536,\"pc\":0,\"mpr\":[0,0,0,0,0,0,0,1]"),"full-MPR identity above legacy capacity");
+    require(capture.capacity()==65537&&has(capture.sources_json(65540,65536,1,true),"\"data\":[234]"),"extended historical identity inaccessible");
     require(cpu.cycles==17 && cpu.ticks==51 && bus.irq.master_ticks==0,"observer changed guest clocks");
     require(contents(path).empty(),"extended live queries finalized capture");
     capture.finish();

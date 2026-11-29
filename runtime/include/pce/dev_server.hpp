@@ -36,6 +36,10 @@ struct DevSnapshot {
   std::function<std::string(std::uint32_t, unsigned)> disc_origin;
   std::function<std::string(std::uint64_t, std::uint32_t, std::uint32_t)>
       capture_sources;
+  // Separate opt-in historical code identities; never rereads current guest RAM.
+  std::function<std::string(std::uint64_t, std::uint32_t, std::uint32_t)>
+      capture_identities;
+  std::uint32_t capture_capacity = 65536;
   // false: last completed guest image; true: composed desktop target.
   std::function<VideoFrame(bool)> capture;
   // Optional desktop-only resize. Arguments are window units, not pixels.

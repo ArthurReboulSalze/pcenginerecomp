@@ -106,3 +106,19 @@ miniz compatibility dependency; that reference reader is not linked into or
 distributed with the toolkit. See [coverage interchange](docs/COVERAGE_ATLAS.md)
 and [input exploration](docs/INPUT_EXPLORATION.md) for the adopted mechanisms,
 validation scope and preserved evidence boundaries.
+
+r043v also shared the periodic-checkpoint/TAS-input/random-branch exploration
+method behind [checkpoint replay](docs/CHECKPOINT_REPLAY.md). Its controller and
+generator are authored here. The input-only BK2 adapter follows primary
+[BizHawk format and controller source](https://github.com/TASEmulators/BizHawk/tree/70449050af581f42e4b8d289dc431f3ac19cc6bc/src/BizHawk.Client.Common/movie),
+including the historical possibility of MD5 in `Header.SHA1`. No BizHawk code,
+core, savestate, commercial ROM or third-party movie is distributed with it.
+
+A further source recheck of
+[deepeel 31528c68](https://github.com/r043v/deepeel/tree/31528c68dacd4fb5e4fd429a10156f56b2dc8e3b)
+and [m0boy 44c5f890](https://github.com/r043v/m0boy/tree/44c5f89012b963b570e81d149caa7e3397979605)
+informs [recorder compatibility and state comparison](docs/TAS_SYNCHRONIZATION.md):
+named per-frame memory blocks, a preceding-frame mismatch history, explicit
+recording-core settings and instruction/I/O divergence diagnostics. Their
+calibration constants and permissive diagnostic comparisons are not adopted as
+hardware truths or qualification rules.

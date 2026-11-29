@@ -26,6 +26,8 @@
 - [Native coverage gaps](NATIVE_GAPS.md)
 - [Coverage interchange, deepeel PNGs and offline dark viewer](COVERAGE_ATLAS.md)
 - [Resumable checkpoint/input exploration](INPUT_EXPLORATION.md)
+- [Checkpoint/TAS replay, random cohorts and stagnation stopping](CHECKPOINT_REPLAY.md)
+- [External TAS synchronization and first-divergence diagnostics](TAS_SYNCHRONIZATION.md)
 - [Compare native extensions](NATIVE_EXTENSIONS.md)
 
 Advanced analysis includes [ROM data](ROM_DATA.md), [register evaluation](REGISTER_EVAL.md),

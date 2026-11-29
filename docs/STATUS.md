@@ -1,5 +1,123 @@
 # Current status — 28 November 2026
 
+## Checkpoint/TAS replay discovery
+
+The [checkpoint replay controller](CHECKPOINT_REPLAY.md) runs a recorded baseline,
+saves periodic full-machine checkpoints, and launches isolated random,
+recorded-segment and no-menu trials from each seed. Default scheduling uses four
+trials per cohort. Guest-frame stagnation, frame caps, real minimum duration and
+wall deadlines are explicit and separate; discovery is bounded rather than
+whole-game certification.
+
+Canonical recordings bind exact raw source bytes. The input-only BK2 adapter
+retains the original movie and member/header/settings provenance, rejects ROM
+mismatches and unsupported state/controller actions, and never imports foreign
+savestates. A new read-only historical-byte capture page preserves earlier
+self-modifying variants without rereading current RAM. Existing code-free pages,
+ABI 29 and checkpoint encoding remain unchanged. New source-bound consumers
+still require fresh audited packages and own checkpoints.
+
+Ys III remains untouched. All replay verification uses headless hosts or SDL
+dummy/software paths; no visible GPU presentation is required.
+
+Three fresh audited consumers pass a 300-frame baseline followed by 24 isolated
+short trials each, with two own-package seeds and all three cohorts:
+
+| Discovery sweep | Total guest frames | Fresh interpreted instructions | Executed full identities |
+| --- | ---: | ---: | ---: |
+| Bomberman '94 | 1,080 | 30,284,617 | 8,383 |
+| Street Fighter II' Champion Edition | 1,290 | 35,647,667 | 18,104 |
+| Ninja Spirit | 1,215 | 27,534,122 | 10,676 |
+
+These are actual interpreter-reference discovery totals, including each
+baseline, with zero native instructions. Lossless finalized captures preserve
+historical byte identities. Completed resume/raw-evidence audits are distinct
+from native qualification. The short profile uses 30-frame minimum/stagnation
+and a 90-frame hard cap, not a five-minute wall minimum: Bomberman stops 23 trials
+on stagnation and one on the frame cap; the other games stop 22 and two.
+Ninja Spirit uses [the published movie](https://tasvideos.org/6450S)'s exact ROM binding and imported input
+timeline. Conversion is independently checked for every one of its 31,776
+frames; replay synchronization and game completion are not inferred from import.
+
+Separate fresh feedback-built consumers pass selected real random-input traces:
+
+| Native trace | Guest frames | Native instructions | Interpreted / guard misses |
+| --- | ---: | ---: | ---: |
+| Bomberman '94 | 30 | 763,967 | 0 / 0 |
+| Street Fighter II' Champion Edition | 30 | 816,967 | 0 / 0 |
+| Ninja Spirit | 60 | 1,704,423 | 0 / 0 |
+
+Every exact repeat checkpoint is byte-identical. Independent interpreter runs
+match complete source-hit dictionaries and typed whole HOST/CORE under only
+the four-tier-counter policy. These qualify the bounded traces, not every
+discovered identity or the whole games.
+
+The complete 31,776-frame Ninja movie input stream also runs headlessly in
+362.868 active seconds, retaining 12 own-package cuts and 43,302 executed source
+identities over 696,147,336 fresh interpreted instructions. Its final guest RGB
+can be exported from the exact checkpoint with zero fresh instructions. This
+qualifies input-stream execution and checkpointing, not foreign-core TAS
+synchronization or an ending/completion claim.
+
+The original BizHawk 2.3.1 PCEHawk recording core has now been run independently,
+offscreen with sound disabled. The toolkit playthrough diverges: executing the
+whole input stream did not reproduce the recorded progression. The initial
+visible native demonstration was premature and is not a synchronized-TAS pass.
+Exact source/input checks, actual core controller observations, dense RAM
+samples and common-instruction probes are retained privately. A simple
+one-frame input offset does not close the difference. The current investigation
+tracks the first lasting data divergence rather than inferring synchronization
+from native percentages. See [TAS synchronization](TAS_SYNCHRONIZATION.md).
+
+The new `pcerecomp.replay_compare` writer/comparator passes 21 authored tests
+covering complete spans, raw hashes, first differences, preceding observations,
+sustained differences and invalid/concurrently changed evidence. One sequential
+payload avoids per-frame file overhead. A separate private 260-observation
+comparison at a common source-bound instruction correctly locates a known
+four-byte projection mismatch at observation 199. This validates the diagnostic
+on real independent-core observations; it is explicitly a failed synchronization
+comparison, not whole-state parity or a successful TAS run. Recorder profiles
+remain metadata/contracts rather than automatically applied compatibility modes.
+
+The completed full gate passes 3,032 Python tests and the 94-executable /
+four-DLL native suite with unchanged source and binary closure. That full gate
+precedes only the final importer-only `LoopOffset` rejection. After that narrow
+guard, 88 relevant replay, client, explorer and live headless/software-desktop
+checks pass; the retained Ninja recording revalidates byte-for-byte unchanged.
+The two verification scopes remain distinct. No timing constant was changed to
+force an external movie match. No further visible demonstration was performed
+after the synchronization failure.
+
+Bomberman's separate active-wall test stops on stagnation after 304.946 seconds,
+with both minimums met, 691,635,969 fresh interpreted instructions and 68,277
+new full identities beyond its 6,564-key baseline. Its complete union is 74,841
+keys. These additional discoveries are not part of the shorter native-qualified
+catalogue above. The controller never substitutes accelerated guest time for
+the explicit real-time minimum.
+
+Ninja Spirit's separate minimum-wall trial also passes, stopping on stagnation
+after 306.338 seconds with 517,917,813 fresh interpreted instructions and
+17,398 new keys beyond its baseline. An earlier SF2 stress attempt reaches its
+330-second RPC deadline during incomplete work and remains failed: no completed
+trial or partial live-key union is admitted. Its retained trace exceeds 64 MiB;
+this motivates streamed evidence without claiming that a JSON encoder exception
+was its observed terminal error.
+
+Fresh schema-2 experiments repeat all 72 short trials in the exact feedback
+packages with zero interpreted work or guard misses. Their native totals are
+30,284,617 / 35,647,667 / 27,534,122 for Bomberman / SF2 / Ninja, matching the
+reference discovery totals above. Complete source-hit ledgers are checked for
+each baseline and trial; selected checkpoints also match the earlier same-package
+native bytes. Compact state sizes are 653,854 / 1,092,811 / 735,159 bytes, while
+all original input journals, captures and checkpoints remain independently pinned.
+
+A fresh streamed SF2 stress trial closes naturally at its declared 12,600-frame
+cap: 361,025,236 fresh interpreted instructions, 472,753 trial identities and a
+68,230,853-byte original chunk journal, exceeding 64 MiB. Baseline plus trial
+retain 473,343 unique keys in a 20,714,037-byte state projection. This tests large
+evidence and clean frame-cap stopping with no real-time minimum; the earlier
+330-second timeout remains a separate failed attempt.
+
 ## Startup RAM-clear discovery
 
 `discover-roots --startup-stack-clears` adds an opt-in, versioned memory-flow
@@ -24,9 +142,9 @@ including partial register restoration and unchanged NZ flags. The existing
 native/interpreter block suite also passes. These are authored/internal and
 source-review results, not an external emulator trace or hardware claim.
 
-The frozen implementation has 144 production files, source SHA256
+That milestone's frozen implementation had 144 production files, source SHA256
 `de3d41222682f0f4b150af1b8cf9d54e1c251abfdea72cc0202d2b8fd66a7170`.
-Runtime C++, the emitter, ABI 29 and checkpoint encoding remain unchanged.
+For that milestone, runtime C++, the emitter, ABI 29 and checkpoint encoding were unchanged.
 New source/package identities still require fresh audited builds and own states;
 no checkpoint is rebound to a different package. Ys III remains untouched.
 

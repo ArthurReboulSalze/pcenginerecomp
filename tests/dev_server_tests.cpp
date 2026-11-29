@@ -375,6 +375,13 @@ static unsigned live_capture_checks(pce::DevServer& server,const pce::DevSnapsho
     if(offset!=65536 || limit!=256)throw std::runtime_error("authored page bounds");
     return "{\"sources\":[]}";
   };
+  unsigned identity_pages=0;
+  state.capture_identities=[&](std::uint64_t retired,std::uint32_t offset,std::uint32_t limit) {
+    ++identity_pages;
+    if(retired!=7)throw std::runtime_error("authored stale identity token");
+    if(offset!=65536 || limit!=256)throw std::runtime_error("authored identity bounds");
+    return "{\"schema\":2,\"sources\":[]}";
+  };
   {
     Peer peer(server.port());
     const std::string summary="{\"id\":400,\"cmd\":\"capture_summary\"}";
@@ -382,6 +389,18 @@ static unsigned live_capture_checks(pce::DevServer& server,const pce::DevSnapsho
     require(has(peer.call(server,state,bus_summary),"\"bus_trace\":{\"enabled\":true}")&&bus_summaries==1,"bus trace summary failed");++checks;
     require(has(peer.call(server,state,"{\"id\":403,\"cmd\":\"bus_trace_summary\",\"events\":1}"),"\"ok\":false")&&bus_summaries==1,"invalid bus summary invoked callback");++checks;
     const std::string page="{\"id\":401,\"cmd\":\"capture_sources\",\"offset\":65536,\"limit\":256,\"retired\":7}";
+    const std::string identity_page="{\"id\":404,\"cmd\":\"capture_identities\",\"offset\":65536,\"limit\":256,\"retired\":7}";
+    require(has(peer.call(server,state,identity_page),"\"schema\":2")&&identity_pages==1,"stored identity page failed");++checks;
+    require(has(peer.call(server,state,"{\"id\":1,\"cmd\":\"capture_identities\",\"offset\":65537,\"limit\":1,\"retired\":7}"),"\"ok\":false")&&identity_pages==1,"identity legacy bound ignored");++checks;
+    auto extended=state;extended.capture_capacity=1048576;
+    extended.capture_identities=[&](std::uint64_t retired,std::uint32_t offset,std::uint32_t limit) {
+      require(retired==7&&offset==1048576&&limit==1,"extended identity callback arguments");
+      return "{\"schema\":2,\"sources\":[]}";
+    };
+    const std::string extended_page="{\"id\":1,\"cmd\":\"capture_identities\",\"offset\":1048576,\"limit\":1,\"retired\":7}";
+    require(has(peer.call(server,extended,extended_page),"\"ok\":true"),"extended identity bound refused");++checks;
+    extended.capture_capacity=1048577;
+    require(has(peer.call(server,extended,extended_page),"\"ok\":false"),"invalid capture capacity accepted");++checks;
     require(has(peer.call(server,state,summary),"\"capture\":{\"enabled\":true}")&&summaries==1,"capture summary callback failed");++checks;
     require(has(peer.call(server,state,page),"\"capture\":{\"sources\":[]}")&&pages==1,"capture maximum page failed");++checks;
     for(const auto& request:std::vector<std::string>{
@@ -399,8 +418,10 @@ static unsigned live_capture_checks(pce::DevServer& server,const pce::DevSnapsho
     }
     require(has(peer.call(server,state,"{\"id\":1,\"cmd\":\"capture_sources\",\"offset\":65536,\"limit\":256,\"retired\":6}"),"authored stale token")&&pages==2,"stale capture callback escaped");++checks;
     auto unavailable=base;
+    require(has(peer.call(server,unavailable,identity_page),"code capture disabled"),"disabled historical identity inspection accepted");++checks;
     require(has(peer.call(server,unavailable,summary),"inspection unavailable")&&has(peer.call(server,unavailable,page),"code capture disabled"),"missing capture callbacks accepted");checks+=2;
     peer.call(server,state,"{\"id\":1,\"cmd\":\"resume\"}");
+    require(has(peer.call(server,state,identity_page),"quiescent pause")&&identity_pages==1,"running identity inspection invoked callback");++checks;
     require(has(peer.call(server,state,bus_summary),"quiescent pause")&&bus_summaries==1,"running bus inspection invoked observer");++checks;
     require(has(peer.call(server,state,summary),"quiescent pause")&&has(peer.call(server,state,page),"quiescent pause")&&summaries==1&&pages==2,"running inspection invoked callback");checks+=2;
     auto local=state;local.local_paused=true;

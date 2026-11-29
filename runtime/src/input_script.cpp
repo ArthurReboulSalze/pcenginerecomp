@@ -27,14 +27,33 @@ std::vector<InputEvent> read_input_script(const std::string& path) {
     std::ifstream file(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(path.c_str()))),std::ios::binary);
     if(!file)throw Fault("cannot open input script");
     std::string contents;
+    // A larger profile is admitted only by its first meaningful complete
+    // header, while still inside the legacy byte bound. No filename, later
+    // header, unknown version or extra field can silently expand the limit.
+    bool profile_known=false,extended=false;
+    std::string header_line;
+    const auto inspect_header=[&] {
+        if(profile_known)return;
+        std::istringstream fields(header_line);
+        std::string magic,version,extra;
+        if(!(fields>>magic) || magic[0]=='#')return;
+        profile_known=true;
+        if((fields>>version) && !(fields>>extra) && magic=="PCE_INPUT" && version=="2")extended=true;
+    };
     char ch;
     while(file.get(ch)){
-        if(contents.size()==16384)throw Fault("input script exceeds 16 KiB");
+        if(contents.size()==(extended?4194304U:16384U))
+            throw Fault(extended?"input script exceeds 4 MiB":"input script exceeds 16 KiB");
         const auto byte=static_cast<unsigned char>(ch);
         if((byte<32 && ch!='\t' && ch!='\n' && ch!='\r') || byte>126)throw Fault("input script must contain ASCII text");
         contents.push_back(ch);
+        if(!profile_known){
+            if(ch=='\n'){inspect_header();header_line.clear();}
+            else header_line.push_back(ch);
+        }
     }
     if(!file.eof())throw Fault("cannot read input script");
+    if(!profile_known)inspect_header();
     std::istringstream lines(contents);
     std::string line;
     bool header=false;
@@ -50,11 +69,12 @@ std::vector<InputEvent> read_input_script(const std::string& path) {
         }
         if(tokens.empty())continue;
         if(!header){
-            if(tokens.size()!=2 || tokens[0]!="PCE_INPUT" || tokens[1]!="1")throw Fault("input script requires PCE_INPUT 1 header");
+            if(tokens.size()!=2 || tokens[0]!="PCE_INPUT" || (tokens[1]!="1" && tokens[1]!="2"))throw Fault("input script requires PCE_INPUT 1 header");
             header=true;continue;
         }
         if(tokens.size()!=6)throw Fault("input event requires a tick and five button masks");
-        if(events.size()==256)throw Fault("input script exceeds 256 events");
+        if(events.size()==(extended?65536U:256U))
+            throw Fault(extended?"input script exceeds 65536 events":"input script exceeds 256 events");
         InputEvent event;event.ticks=number(tokens[0]);
         if(!events.empty() && event.ticks<=events.back().ticks)throw Fault("input script ticks must increase strictly");
         for(unsigned n=0;n<5;++n){

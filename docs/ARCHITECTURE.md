@@ -6,6 +6,19 @@ The implemented runtime models part of the PC Engine/CD hardware and offers
 headless and optional desktop hosts. Complete console compatibility remains
 unqualified.
 
+## Checkpoint-seeded replay discovery
+
+The [replay controller](CHECKPOINT_REPLAY.md) builds a same-package checkpoint
+bank along a source-bound input recording, then keeps one fresh headless host
+per random/recorded-segment trial. An additive paused schema-2 identity page
+returns historical encoded bytes from the existing bounded capture collector;
+the schema-1 code-free API is unchanged. Global novelty uses PC/full MPR/bytes,
+and accepted results re-admit their lossless final raw captures, input traces,
+exact checkpoints and original artifacts on resume. Guest-frame stagnation,
+minimum active wall time and hard limits remain distinct. No serialized state,
+CPU semantics, native lowering or ABI 29 encoding changed; new runtime source
+identities still require fresh packages and own states.
+
 ## Coverage interchange and input discovery
 
 An advisory [coverage atlas](COVERAGE_ATLAS.md) binds an exact raw source hash
@@ -838,11 +851,13 @@ in unusual edge sequences are documented there.
 The optional SDL3 desktop host polls keyboard/gamepad state for slot zero;
 the guest-write-sampled port protocol is preserved. No turbo generator or
 peripheral substitution is implicit.
-The optional bounded `PCE_INPUT 1` file applies host button snapshots at the
+The optional bounded `PCE_INPUT 1` or explicit extended `PCE_INPUT 2` file applies host button snapshots at the
 first instruction boundary at or after each requested guest master tick.
 It preserves the controller's existing guest-write sampling; host changes do
 not immediately relatch the guest port. This is reproducible input, not a
-desktop event backend or a save-state format.
+desktop event backend or a save-state format. The extended file increases only
+parser capacity (65,536 events / 4 MiB); it keeps the same event/state fields
+and does not establish synchronization with a foreign recording core.
 
 The optional [desktop host](DESKTOP.md) consumes completed RGB images through
 a nearest-neighbor streaming texture. Integer letterboxing, resize/fullscreen,

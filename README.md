@@ -102,6 +102,15 @@ The [input-driven RAM example](examples/input-branches/README.md) follows two
 levels of real button choices, discovers guest-written code variants, builds
 them natively and compares every fork against its own interpreter reference.
 
+[Checkpoint/TAS-input sweeps](docs/CHECKPOINT_REPLAY.md) replay a recorded route,
+save periodic full-machine cuts and explore each with reproducible random or
+recorded-segment inputs. Trials extend while finding new executed code and stop
+on declared stagnation or hard limits. Input-only BK2 import verifies the raw ROM
+digest and retains provenance; it does not import foreign savestates or certify
+TAS synchronization. All sweeps run in isolated headless hosts. See
+[external TAS synchronization](docs/TAS_SYNCHRONIZATION.md) for recorder settings,
+independent state comparison and the current replay limitations.
+
 [Gameplay adapters](docs/TITLE_ADAPTERS.md) let ports add their own optional
 settings through the existing host and launcher. The
 [authored example](examples/title-adapter/README.md) demonstrates independent
@@ -149,6 +158,7 @@ paused screenshots and resizing do not advance the effect.
 - Castlevania: Rondo of Blood
 - Bomberman '94
 - Street Fighter II: Champion Edition
+- Ninja Spirit
 - Boxyboy
 - Soldier Blade
 
@@ -287,6 +297,9 @@ Research, comparisons and shared ideas from
 [m0boy](https://github.com/r043v/m0boy)
 have helped this project. [Source credits and licensing](THIRD_PARTY.md)
 record the applicable attribution and reuse terms.
+
+Special thanks to [r043v (mk)](https://github.com/r043v) for sharing his
+deepeel/m0boy coverage ideas and checkpoint/TAS replay exploration method.
 
 ## Community and contact
 

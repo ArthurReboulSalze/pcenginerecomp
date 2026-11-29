@@ -1453,6 +1453,12 @@ int main(int argc, char** argv) {
                 if(code_capture)snapshot.capture_sources=[&](std::uint64_t retired,std::uint32_t offset,std::uint32_t limit) {
                     return capture_window(code_capture->sources_json(retired,offset,limit));
                 };
+                if(code_capture) {
+                    snapshot.capture_capacity=static_cast<std::uint32_t>(code_capture->capacity());
+                    snapshot.capture_identities=[&](std::uint64_t retired,std::uint32_t offset,std::uint32_t limit) {
+                        return capture_window(code_capture->sources_json(retired,offset,limit,true));
+                    };
+                }
                 snapshot.read_memory=[&](std::uint32_t address,std::uint32_t count) {
                     if(!count || count>65536 || address>=0x200000 || count>0x200000-address) throw pce::Fault("debug memory range out of bounds");
                     for(std::uint32_t i=0;i<count;++i) {

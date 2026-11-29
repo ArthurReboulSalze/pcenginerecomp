@@ -86,7 +86,9 @@ def _read(path, maximum=MAX_ARTIFACT_BYTES):
     _require(path.is_file() and before.st_nlink == 1 and before.st_size <= maximum,
              'Exploration requires a bounded ordinary single-link file')
     with path.open('rb') as stream:
-        raw = stream.read(maximum + 1)
+        # Bound the allocation to the already checked file, not the maximum
+        # supported artifact. The extra byte still detects concurrent growth.
+        raw = stream.read(before.st_size + 1)
     after = path.stat()
     _require(len(raw) <= maximum and len(raw) == before.st_size
              and (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns)

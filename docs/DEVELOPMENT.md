@@ -624,8 +624,11 @@ PCE_INPUT 1
 This authored example presses Run on pad one after approximately one guest
 second and releases it later. Each event has exactly six unsigned decimal or
 `0x` hexadecimal fields. Ticks must increase strictly; button masks are at most
-`0xFFF`. Files are ASCII, at most 16 KiB and 256 events, with a `PCE_INPUT 1`
-header. Events apply at the first instruction boundary at or after the stated
+`0xFFF`. Legacy files are ASCII, at most 16 KiB and 256 events, with a
+`PCE_INPUT 1` header. Explicit `PCE_INPUT 2` increases the bounds to 4 MiB and
+65,536 events; the parser must recognize that header within the legacy size
+bound before admitting a larger file. Both profiles use the same event and
+checkpoint cursor representation. Events apply at the first instruction boundary at or after the stated
 tick. They update host snapshots; the joypad still relatches only on guest
 control writes. A long block transfer can cross an input deadline before the
 next boundary. These files are input recipes, not save states or desktop input

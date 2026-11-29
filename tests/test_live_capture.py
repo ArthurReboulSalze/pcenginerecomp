@@ -135,6 +135,13 @@ class LiveCaptureChecks:
                 runner.client.capture_sources(0, 1, token)
         self.assert_pure(runner, stale_page)
         final_history = self.assert_pure(runner, runner.client.capture_history)
+        identity_rows = []
+        while len(identity_rows) < final_history['identity_count']:
+            identity_page = self.assert_pure(runner, lambda: runner.client.capture_identities(
+                len(identity_rows), 256, final_history['retired_instructions']))
+            identity_rows.extend(identity_page['sources'])
+        self.assertEqual({tuple(row['data']) for row in identity_rows if row['pc'] == 0x4000},
+                         {(0xA9, value) for value in range(256)})
         observed = runner.finish()
         final_capture, _ = load_capture(runner.output)
         self.assertEqual(final_history['retired_instructions'], final_capture['retired_instructions'])
@@ -143,6 +150,10 @@ class LiveCaptureChecks:
         actual = {(row['pc'], tuple(row['mpr']), tuple(row['physical']), row['native_hits'], row['interpreted_hits'])
                   for row in final_history['sources']}
         self.assertEqual(actual, expected)
+        self.assertEqual({(row['pc'], tuple(row['mpr']), tuple(row['data']), row['native_hits'], row['interpreted_hits'])
+                          for row in identity_rows},
+                         {(row['pc'], tuple(row['mpr']), tuple(row['data']), row['native_hits'], row['interpreted_hits'])
+                          for row in final_capture['observations']})
         plain = self.runner('plain')
         plain.client.advance(1)
         plain.client.advance(1)

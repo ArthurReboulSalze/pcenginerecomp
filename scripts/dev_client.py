@@ -155,11 +155,11 @@ def _execution_policy(value):
     return value
 
 
-def _capture_view(value, *, page=None):
-    """Validate code-free retired-source evidence, including loss accounting."""
+def _capture_view(value, *, page=None, identities=False):
+    """Validate retired-source evidence, optionally including stored bytes."""
     if not isinstance(value, dict):
         raise ValueError("capture response requires an object")
-    if type(value.get("schema")) is not int or value["schema"] != 1:
+    if type(value.get("schema")) is not int or value["schema"] != (2 if identities else 1):
         raise ValueError("unsupported live capture schema")
     _integer(value.get("runtime_abi"), 1, (1 << 32) - 1, "runtime ABI")
     if type(value.get("enabled")) is not bool:
@@ -173,6 +173,10 @@ def _capture_view(value, *, page=None):
                 "retained_native_instructions", "retained_interpreted_instructions",
                 "dropped_instructions", "unreadable_instructions"}
     fields = base | counters | {"capacity", "identity_count", "complete", "window"}
+    if identities:
+        fields.add('identity_encoding')
+        if page is None or value.get('identity_encoding') != 'stored-instruction-bytes-v1':
+            raise ValueError('unsupported stored capture identity encoding')
     if 'checkpoint_origin' in value:
         fields.add('checkpoint_origin')
     if 'execution_policy' in value:
@@ -265,7 +269,9 @@ def _capture_view(value, *, page=None):
         if not isinstance(rows, list) or len(rows) != expected_next - offset:
             raise ValueError("capture page has invalid source extent")
         for index, row in enumerate(rows, offset):
-            if not isinstance(row, dict) or set(row) != {"source_id", "pc", "mpr", "physical", "native_hits", "interpreted_hits"}:
+            expected_fields={"source_id", "pc", "mpr", "physical", "native_hits", "interpreted_hits"}
+            if identities:expected_fields.add('data')
+            if not isinstance(row, dict) or set(row) != expected_fields:
                 raise ValueError("unexpected capture source fields")
             if type(row["source_id"]) is not int or row["source_id"] != index:
                 raise ValueError("capture source ID differs from append index")
@@ -281,6 +287,10 @@ def _capture_view(value, *, page=None):
                 logical = (row["pc"] + byte) & 65535
                 if address != (row["mpr"][logical >> 13] << 13) | (logical & 8191):
                     raise ValueError("capture physical source differs from PC/MPR mapping")
+            if identities:
+                if type(row['data']) is not list or len(row['data']) != len(row['physical']):
+                    raise ValueError('stored instruction bytes differ from fetched extent')
+                for byte in row['data']:_integer(byte,0,255,'stored instruction byte')
             for key in ("native_hits", "interpreted_hits"):
                 _integer(row[key], 0, value["retained_" + key.replace("hits", "instructions")], key)
             if not row["native_hits"] + row["interpreted_hits"]:
@@ -650,6 +660,18 @@ class DevClient:
             self.close()
             raise ProtocolError(str(error)) from error
 
+    def capture_identities(self, offset, limit, retired, *, capture_profile='legacy'):
+        """Private stored historical instruction bytes, at a settled capture epoch."""
+        if type(capture_profile) is not str or capture_profile not in ('legacy','extended'):
+            raise ValueError('capture profile must be legacy or extended')
+        _integer(offset,0,1048576 if capture_profile=='extended' else 65536,'source offset')
+        _integer(limit,1,256,'source limit');_integer(retired,0,MAX_TOKEN,'capture retirement token')
+        response=self.call('capture_identities',offset=offset,limit=limit,retired=retired)
+        try:
+            return _capture_view(response.get('capture'),page=(offset,limit,retired),identities=True)
+        except ValueError as error:
+            self.close();raise ProtocolError(str(error)) from error
+
     def capture_history(self):
         """Collect all retained rows at one epoch, preserving explicit loss/window data.
 
@@ -758,10 +780,12 @@ def main(argv=None):
         commands.add_parser(command)
     for command in ("capture-summary", "capture-history", "bus-trace-summary"):
         commands.add_parser(command)
-    sources = commands.add_parser("capture-sources")
-    sources.add_argument("offset", type=int)
-    sources.add_argument("limit", type=int)
-    sources.add_argument("--retired", type=int, required=True)
+    for name in ('capture-sources', 'capture-identities'):
+        sources = commands.add_parser(name)
+        sources.add_argument("offset", type=int)
+        sources.add_argument("limit", type=int)
+        sources.add_argument("--retired", type=int, required=True)
+        sources.add_argument('--capture-profile', choices=('legacy', 'extended'), default='legacy')
     shot = commands.add_parser("screenshot")
     shot.add_argument("output", type=Path)
     shot.add_argument("--source", choices=("guest", "present"), default="guest")
@@ -796,7 +820,9 @@ def main(argv=None):
             elif args.command == "capture-summary":
                 result = client.capture_summary()
             elif args.command == "capture-sources":
-                result = client.capture_sources(args.offset, args.limit, args.retired)
+                result = client.capture_sources(args.offset, args.limit, args.retired, capture_profile=args.capture_profile)
+            elif args.command == "capture-identities":
+                result = client.capture_identities(args.offset, args.limit, args.retired, capture_profile=args.capture_profile)
             elif args.command == "capture-history":
                 result = client.capture_history()
             elif args.command in ("read-memory", "read-memory-block"):

@@ -101,6 +101,41 @@ inline target lookup and bank-stack state; these operations need further work.
 That observation does not establish a rewritten caller return or qualify that
 whole thunk under the new policy.
 
+## Declared bank-call thunks
+
+A consumer can instead declare such a thunk's effect explicitly. With a
+stack-value policy, `declare-cd-loads --thunks thunks.json` (or `thunks=` in
+`cd_loads.declare`) accepts up to 64 data-only contracts:
+
+```json
+[{"entry": 16400, "body": [72, 165, 15, 83, 8, 104, 96], "target_offset": 5,
+  "continuation": 3, "slot": 3, "banks": [129, 130]}]
+```
+
+`entry` is the thunk's logical PC and `body` its exact source bytes. The inline
+target word sits at the call site plus `target_offset`, and the caller resumes
+at the call site plus `continuation` (both 3..32). `slot` (2..7) is the MPR slot
+the thunk maps for the callee and `banks` the sorted values the consumer admits
+for it. The contracts are canonical analysis options, so they are bound into
+the declaration and rederived on load.
+
+A `JSR` to a declared entry first requires every body byte to be authenticated,
+executable and identical under the caller's mapping. It then reads the inline
+word from authenticated group or resident bytes, recording each byte's
+provenance. The callee is analyzed under each declared bank from an empty
+abstract stack, so nothing is trusted about how it returns. The caller resumes
+at the continuation with its own mapping, call frames and stack proof, with
+registers unknown. A mismatched body, an unauthenticated inline byte, or a
+callee outside the group's sources stays an explicit frontier. The thunk body
+itself is not traversed or emitted by this rule.
+
+The contract is a consumer assertion, like selecting residency. In particular
+the admissible banks should come from executed evidence, such as capture
+identities proving the target ran under those banks; the toolkit does not yet
+check them against an observation history. Derived callee instructions remain
+declared candidates, and emitted code keeps its full-MPR and exact-byte guards.
+Graphs and declarations without thunks are unchanged.
+
 ## Qualification
 
 The [authored example](../examples/resident-far-calls/README.md) copies shared

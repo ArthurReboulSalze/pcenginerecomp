@@ -41,6 +41,7 @@ MAX_LOADS = 64
 MAX_MEDIA_BYTES = 4 * 1024 * 1024 * 1024
 MAX_TOTAL_LOAD_BYTES = 64 * 1024 * 1024
 MEDIA_ASSETS = frozenset(('disc', 'toc', 'libchdr'))
+MAX_THUNKS = 64
 GRAPH_DIGEST = 'canonical-json-sha256-v1'
 
 
@@ -220,11 +221,39 @@ def _ram(address):
     return 0x100000 <= address < 0x110000 or 0x1f0000 <= address < 0x1f8000
 
 
-def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges=None):
+def _thunk_options(thunks):
+    """Canonical consumer-declared bank-call thunk contracts; data only."""
+    if type(thunks) not in (list, tuple) or not 1 <= len(thunks) <= MAX_THUNKS:
+        raise ValueError(f'Bank-call thunks require one to {MAX_THUNKS} declarations')
+    result = []
+    for row in thunks:
+        _fields(row, {'entry', 'body', 'target_offset', 'continuation', 'slot', 'banks'}, 'bank-call thunk')
+        entry = integer(row['entry'], 65535, 'thunk entry')
+        body, banks = row['body'], row['banks']
+        if type(body) is not list or not 1 <= len(body) <= 256:
+            raise ValueError('Thunk body requires one to 256 exact source bytes')
+        for value in body: integer(value, 255, 'thunk body byte')
+        target_offset = integer(row['target_offset'], 32, 'thunk inline target offset', 3)
+        continuation = integer(row['continuation'], 32, 'thunk continuation offset', 3)
+        slot = integer(row['slot'], 7, 'thunk MPR slot', 2)
+        if type(banks) is not list or not 1 <= len(banks) <= 64:
+            raise ValueError('Thunk banks require one to 64 declared values')
+        for value in banks: integer(value, 255, 'thunk bank')
+        if banks != sorted(set(banks)):
+            raise ValueError('Thunk banks must be sorted and unique')
+        result.append(dict(entry=entry, body=list(body), target_offset=target_offset,
+                           continuation=continuation, slot=slot, banks=list(banks)))
+    entries = [row['entry'] for row in result]
+    if entries != sorted(set(entries)):
+        raise ValueError('Thunk entries must be sorted and unique')
+    return result
+
+
+def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges=None, thunks=None):
     integer(instruction_limit, 100000, 'CD analysis instruction limit', 1)
     integer(context_limit, 4096, 'CD analysis context limit', 1)
     if analysis_policy is None:
-        if call_depth_limit is not None or data_ranges is not None or vector_ranges is not None or instruction_limit != 10000 or context_limit != 256:
+        if call_depth_limit is not None or data_ranges is not None or vector_ranges is not None or thunks is not None or instruction_limit != 10000 or context_limit != 256:
             raise ValueError('CD traversal options require an explicit analysis policy')
         return None
     if analysis_policy not in (ANALYSIS_POLICY, FAR_CALL_POLICY, VECTOR_POLICY):
@@ -265,15 +294,21 @@ def _analysis_options(analysis_policy, call_depth_limit, data_ranges, instructio
         result['vector_ranges'] = sorted(vectors)
     elif vector_ranges is not None:
         raise ValueError('CD vector ranges require the explicit vector policy')
+    if thunks is not None:
+        if analysis_policy not in (FAR_CALL_POLICY, VECTOR_POLICY):
+            raise ValueError('Bank-call thunks require a stack-value analysis policy')
+        result['thunks'] = _thunk_options(thunks)
     return result
 
 
 def _admit_analysis(value):
     fields = {'policy', 'call_depth_limit', 'data_ranges', 'instruction_limit', 'context_limit'}
     if type(value) is dict and value.get('policy') == VECTOR_POLICY: fields.add('vector_ranges')
+    if type(value) is dict and 'thunks' in value: fields.add('thunks')
     _fields(value, fields, 'CD analysis options')
     result = _analysis_options(value['policy'], value['call_depth_limit'], value['data_ranges'],
-                               value['instruction_limit'], value['context_limit'], value.get('vector_ranges'))
+                               value['instruction_limit'], value['context_limit'], value.get('vector_ranges'),
+                               value.get('thunks'))
     if result is None or not exact(value, result):
         raise ValueError('CD analysis options must be canonical')
     return result
@@ -359,6 +394,16 @@ def _derive(document, images, store, analysis=None, resident=None):
                         disc_byte_offset=load['lba']*2048+load['byte_offset']+offset,
                         image_sha256=media['image_sha256'], load_sha256=load['sha256'],
                         sectors_sha256=loaded['sectors_sha256'])
+                def read_source_byte(logical, mapping, *, code):
+                    """One authenticated group/resident byte; code bytes must also be executable."""
+                    address = physical(logical, mapping)
+                    if code and not permitted(address):
+                        raise ValueError('thunk_byte_outside_authenticated_code')
+                    load, offset = location(logical, mapping)
+                    if load is None:
+                        return offset[0], dict(resident=offset[1], resident_sha256=resident.sha256)
+                    return buffers[load['id']][offset], dict(load=load['id'], offset=offset,
+                        disc_byte_offset=load['lba']*2048+load['byte_offset']+offset)
                 def fetch_instruction(pc, mapping):
                     def read_bound(logical):
                         address = physical(logical, mapping)
@@ -378,7 +423,8 @@ def _derive(document, images, store, analysis=None, resident=None):
                     instruction_limit=analysis['instruction_limit'], context_limit=analysis['context_limit'],
                     call_depth_limit=analysis['call_depth_limit'],
                     **(dict(vector_jumps=True,is_vector=is_vector,read_vector_byte=read_vector_byte)
-                       if analysis['policy']==VECTOR_POLICY else dict(far_calls=True) if analysis['policy']==FAR_CALL_POLICY else {}))
+                       if analysis['policy']==VECTOR_POLICY else dict(far_calls=True) if analysis['policy']==FAR_CALL_POLICY else {}),
+                    **(dict(thunks=analysis['thunks'], read_byte=read_source_byte) if 'thunks' in analysis else {}))
                 for row in instructions:
                     union[instruction_key(row)] = row
                 membership += len(instructions)
@@ -521,7 +567,7 @@ def admit(path, source_images, store, snapshot):
 
 def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, call_depth_limit=None,
             data_ranges=None, instruction_limit=10000, context_limit=256, resident_snapshot=None, resident_ranges=None,
-            vector_ranges=None, graph_record='full'):
+            vector_ranges=None, graph_record='full', thunks=None):
     """Derive a closed declaration graph from an explicit numeric map and media.
 
     The optional analysis policy binds all traversal options into the declaration.
@@ -538,7 +584,7 @@ def declare(map_path, output, *, disc, toc, libchdr=None, analysis_policy=None, 
     if graph_record not in ('full', 'digest'):
         raise ValueError('graph_record must be full or digest')
     from .discovery import _directory
-    analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges)
+    analysis = _analysis_options(analysis_policy, call_depth_limit, data_ranges, instruction_limit, context_limit, vector_ranges, thunks)
     if graph_record == 'digest' and analysis is None:
         raise ValueError('A digest graph record requires a bounded analysis policy')
     resident = None

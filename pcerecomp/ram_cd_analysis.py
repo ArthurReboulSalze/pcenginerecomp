@@ -28,7 +28,7 @@ _POP = {'PLA', 'PLP', 'PLX', 'PLY'}
 
 def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
            instruction_limit, context_limit, call_depth_limit=None, far_calls=False,
-           vector_jumps=False, read_vector_byte=None, is_vector=None):
+           vector_jumps=False, read_vector_byte=None, is_vector=None, thunks=None, read_byte=None):
     """Select a versioned analysis without changing the original graph shape."""
     if type(far_calls) is not bool:
         raise ValueError('RAM/CD far-call selection requires a boolean')
@@ -39,11 +39,17 @@ def derive(entries, mapping, *, fetch, is_code, is_ram, canonical,
             raise ValueError('RAM/CD vector analysis requires authenticated reads and protected ranges')
     elif read_vector_byte is not None or is_vector is not None:
         raise ValueError('RAM/CD vector callbacks require explicit vector analysis')
+    if thunks is not None:
+        if not (far_calls or vector_jumps) or not callable(read_byte):
+            raise ValueError('RAM/CD bank-call thunks require stack analysis and authenticated byte reads')
+    elif read_byte is not None:
+        raise ValueError('RAM/CD byte reads require declared bank-call thunks')
     if far_calls or vector_jumps:
         return _derive_stack(entries, mapping, fetch=fetch, is_code=is_code,
             is_ram=is_ram, canonical=canonical, instruction_limit=instruction_limit,
             context_limit=context_limit, call_depth_limit=call_depth_limit,
-            vector_jumps=vector_jumps, read_vector_byte=read_vector_byte, is_vector=is_vector)
+            vector_jumps=vector_jumps, read_vector_byte=read_vector_byte, is_vector=is_vector,
+            thunks=thunks, read_byte=read_byte)
     return _derive_plain(entries, mapping, fetch=fetch, is_code=is_code,
         is_ram=is_ram, canonical=canonical, instruction_limit=instruction_limit,
         context_limit=context_limit, call_depth_limit=call_depth_limit)
@@ -249,7 +255,7 @@ def _derive_plain(entries, mapping, *, fetch, is_code, is_ram, canonical,
 
 def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
                   instruction_limit, context_limit, call_depth_limit, vector_jumps=False,
-                  read_vector_byte=None, is_vector=None):
+                  read_vector_byte=None, is_vector=None, thunks=None, read_byte=None):
     """Track only stack bytes produced by analyzed instructions.
 
     This is an abstract byte stack, never a read of snapshot stack contents.
@@ -268,6 +274,12 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
         raise ValueError('RAM/CD mapping requires eight byte values')
     for bank in mapping:integer(bank, 255, 'RAM/CD mapping bank')
     mapping = tuple(mapping)
+    # Consumer-declared bank-call thunks (validated by the caller): a JSR to a
+    # declared entry whose exact body bytes match reads an inline target word,
+    # analyzes the callee under each declared bank with a fresh stack, and
+    # resumes the caller at the declared continuation with its own proof.
+    thunk_by_entry = {row['entry']: (index, row) for index, row in enumerate(thunks or ())}
+    thunk_calls = 0
 
     def origin(ins, mpr, kind):
         return kind, ins.pc, tuple(mpr), tuple(ins.physical), tuple(ins.data)
@@ -434,6 +446,32 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             if name != 'PLP':
                 i = ('PLA','PLX','PLY').index(name);updated[i],new_origins[i] = cell
             else:next_t = None
+        elif name == 'JSR' and ins.target in thunk_by_entry:
+            index, contract = thunk_by_entry[ins.target]
+            detail = dict(contract=index, entry=contract['entry'], slot=contract['slot'])
+            try:
+                for offset, expected in enumerate(contract['body']):
+                    value, _ = read_byte((contract['entry']+offset)&65535, mpr, code=True)
+                    if value != expected:raise ValueError('thunk_body_mismatch')
+            except ValueError as error:
+                stop('thunk_body_unproven', detail=str(error), thunk=detail);continue
+            inline = []
+            try:
+                for offset in (contract['target_offset'], contract['target_offset']+1):
+                    value, provenance = read_byte((pc+offset)&65535, mpr, code=False)
+                    integer(value, 255, 'RAM/CD inline thunk byte')
+                    inline.append(dict(logical=(pc+offset)&65535, value=value, provenance=provenance))
+            except ValueError as error:
+                stop('thunk_target_unproven', detail=str(error), thunk=detail);continue
+            callee = inline[0]['value'] | inline[1]['value']<<8
+            detail.update(target=callee, low=inline[0], high=inline[1])
+            thunk_calls += 1
+            fresh = (None, None, None)
+            successors = [(callee, 'thunk_target', (callee, tuple(bank if i == contract['slot'] else old for i, old in enumerate(mpr)),
+                                                      fresh, 0, (), (), fresh, None), dict(detail, bank=bank))
+                          for bank in contract['banks']]
+            resume = (pc+contract['continuation'])&65535
+            successors.append((resume, 'thunk_continuation', (resume, mpr, fresh, 0, frames, cells, fresh, sp), detail))
         elif name in ('JSR','BSR'):
             if len(frames) >= call_depth_limit:stop('call_depth_limit', continuation=ins.next_pc);continue
             if len(cells) > 254:stop('stack_depth_limit');continue
@@ -456,14 +494,18 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             next_frames = tuple(frame for frame in frames if frame[3] < len(next_cells))
             returned = (target, 'return' if matched else 'reconstructed_return',
                 dict(low=dict(value=low[0],origin=origin_json(low[1])), high=dict(value=high[0],origin=origin_json(high[1])), matched_call=matched))
-        if vector_word is not None:successors=[(vector_word['target'],'vector_jump')]
+        if name == 'JSR' and ins.target in thunk_by_entry:pass
+        elif vector_word is not None:successors=[(vector_word['target'],'vector_jump')]
         elif returned is not None:successors=[returned[:2]]
         elif name in BRANCHES or ins.mode=='zrl':successors=[(ins.target,'taken'),(ins.next_pc,'fallthrough')]
         elif name in ('JSR','BSR'):successors=[(ins.target,'call')]
         elif name in ('JMP','BRA'):successors=[(ins.target,'jump')]
         else:successors=[(ins.next_pc,'fallthrough')]
-        for target,kind in successors:
-            successor=(target,next_mpr,tuple(updated),next_t,next_frames,next_cells,tuple(new_origins),next_sp)
+        for item in successors:
+            target,kind=item[:2]
+            successor=item[2] if len(item)>2 else (target,next_mpr,tuple(updated),next_t,next_frames,next_cells,tuple(new_origins),next_sp)
+            if len(item)>2 and successor[1] not in contexts and len(contexts)>=context_limit:
+                stop('context_limit',target=state_json(successor));continue
             if next_mpr not in contexts and len(contexts)>=context_limit:
                 if cell_cost+len(next_cells)>MAX_STACK_PROOF_CELLS:
                     stop('stack_fact_limit',target_pc=target,target_mpr=list(next_mpr));continue
@@ -477,8 +519,11 @@ def _derive_stack(entries, mapping, *, fetch, is_code, is_ram, canonical,
             edge=dict(source=number,target=state_json(successor),kind=kind)
             if returned is not None:edge['return_word']=returned[2]
             if vector_word is not None:edge['vector_word']=vector_word
+            if len(item)>3:edge['thunk']=item[3]
+            contexts.add(successor[1])
             edges.append(edge)
             if successor not in scheduled:scheduled.add(successor);queue.append(successor)
     graph=dict(nodes=nodes,edges=edges,unresolved=frontiers,overlaps=overlaps,
         summary=dict(states=len(nodes),identities=len(union),contexts=len({tuple(n['mpr']) for n in nodes}),unresolved=len(frontiers)))
+    if thunks is not None:graph['summary']['thunk_calls']=thunk_calls
     return graph, sorted(union.values(),key=_sort_key),list(roots.values())

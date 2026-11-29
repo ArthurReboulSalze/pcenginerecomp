@@ -102,8 +102,9 @@ A possible write to the physical stack page while a call is active stops,
 including writes through WRAM aliases and explicitly data-declared memory.
 Stack-pointer replacement, return-word pulls, unbalanced stack use, incompatible
 stack mappings and excessive depth stop too. This matters for far-call thunks
-that rewrite saved returns or consume inline caller data: they require a future
-explicit, source-guarded effect contract, not ordinary JSR fallthrough.
+that rewrite saved returns or consume inline caller data: they require an
+explicit, source-guarded effect contract, not ordinary JSR fallthrough. See
+[declared bank-call thunks](RESIDENT_FAR_CALLS.md#declared-bank-call-thunks).
 
 Unmatched RTS, RTI, BRK, indirect jumps, unknown mappings and source boundaries
 remain frontiers. There is no asynchronous interrupt closure, jump-table

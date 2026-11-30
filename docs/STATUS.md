@@ -86,6 +86,14 @@ back (bad checksum, A = 2). All 21 calls matched, 5,784 to 107,064 cycles each
 including the close's VBlank wait, and replace mode ends in the identical final
 host state.
 
+Milestone 4 starts with the CD/ADPCM routines that complete without waiting on
+the drive: `cd_fade`, `ad_stop` and `ad_stat` (33 services). All 21 driver calls
+matched, including `ad_stat` and `ad_stop` around ADPCM control writes. The
+first run caught the replacement's `TRB` taking Z from `A & M` (the 65C02 rule);
+the HuC6280 takes it from the result, as MAME and Geargrafx do and as the
+interpreter already did. The remaining CD/ADPCM routines wait on the drive with
+interrupts enabled and need interruptible replacements first.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

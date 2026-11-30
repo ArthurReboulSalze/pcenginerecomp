@@ -101,6 +101,9 @@ earlier buttons before the replacement runs.
 | `$E04E` | `bm_read` | Reads `_cx` bytes at offset `_dx` of the entry named at `_ax` into `_bx`; A = 0 done, 1 not found, 2 bad checksum |
 | `$E051` | `bm_write` | Writes `_cx` bytes from `_bx` at offset `_dx` of the entry named at `_ax`, creating or growing it; A = 0 done, 1 no room |
 | `$E057` | `bm_files` | The name (12 bytes) and data length of entry `_al` into `_bx`; A = 1 past the last entry |
+| `$E02D` | `cd_fade` | The fade command, A bits 0-3, to `$180F` |
+| `$E042` | `ad_stop` | Stops ADPCM playback (clears `$1802` bits 2-3 and `$180D` bits 5-6) and its state at `$229D-$22A0`, `$22A5` |
+| `$E045` | `ad_stat` | X = busy (`$180C` bit 0, else `$1803` bit 2), A = playing (`$180D` bit 5, else `$180C` bit 3) |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -109,8 +112,13 @@ costs one extra cycle as well. A block transfer inside a routine (`ex_colorcmd`'
 TII and its stub's TIA/TAI) runs through the interpreter's own transfer, with
 its stack pushes, setup cycles and per-byte device timing. Milestone 1 covered the
 first eight routines; milestone 2 adds the VDC and VCE routines; milestone 3 adds
-`ma_div16u`, `ex_joysns` and the backup-RAM routines Ys III calls. CD, ADPCM and PSG
-routines, `ex_vsync`, the interrupt handlers and a boot that starts
+`ma_div16u`, `ex_joysns` and the backup-RAM routines Ys III calls; milestone 4
+starts with the CD/ADPCM routines that never wait on the drive. The rest of the
+CD/ADPCM routines (`cd_base`, `cd_read`, `cd_play`, `ad_trans`, `ad_read`,
+`ad_cplay`) poll the drive's SCSI handshake with interrupts enabled, often for
+several frames, so taking their interrupts only at the return would skip the
+game's VSync handler; they need a replacement that can take an interrupt mid-call.
+PSG routines, `ex_vsync`, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
 

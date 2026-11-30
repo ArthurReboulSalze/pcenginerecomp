@@ -14,6 +14,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},{"ex_scrmod",0xE06F},{"ex_colorcmd",0xE0E4},
     {"ma_div16u",0xE0C9},{"ex_joysns",0xE063},
     {"bm_free",0xE04B},{"bm_read",0xE04E},{"bm_write",0xE051},{"bm_files",0xE057},
+    {"cd_fade",0xE02D},{"ad_stop",0xE042},{"ad_stat",0xE045},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -371,6 +372,34 @@ void joysns(Routine& r) {
         } else r.branch(true);
         ++s.y;s.nz(s.y);r.charge(2);r.compare(s.y,5);r.charge(2);r.branch(s.y<5);
     } while(s.y<5);
+    r.rts();
+}
+
+// CD and ADPCM routines that complete without waiting on the drive.
+// TRB abs (7 cycles) on a device register: N/V from the old value, Z from the
+// result. That is the HuC6280's rule (MAME h6280, Geargrafx), not the 65C02's A & M.
+void trb(Routine& r,std::uint16_t address) {
+    auto& s=r.s;const auto value=r.read(address);const auto result=static_cast<std::uint8_t>(value&~s.a);
+    s.p=static_cast<std::uint8_t>((s.p&~(N|V|Z))|(value&0xC0)|(result==0 ? Z:0));
+    r.store(address,result,7);
+}
+void cd_fade(Routine& r) {  // $F392: the fade command, A bits 0-3, to $180F.
+    auto& s=r.s;r.charge(4);and_imm(r,0x0F);r.store(0x180F,s.a,5);r.rts();
+}
+void ad_stop(Routine& r) {  // $F6DA: stop ADPCM playback and clear its state at $229D-$22A0, $22A5.
+    r.charge(4);
+    r.lda(0x0C);trb(r,0x1802);r.lda(0x60);trb(r,0x180D);
+    for(const std::uint16_t address:{0x22A5,0x229D,0x229E,0x229F,0x22A0})r.store(address,0,5);
+    r.rts();
+}
+// $F6F4: X = busy (ADPCM $180C bit 0, else CD $1803 bit 2), A = playing
+// ($180D bit 5, else $180C bit 3); Z follows A.
+void ad_stat(Routine& r) {
+    auto& s=r.s;r.charge(4);
+    load_abs(r,0x180C);and_imm(r,0x01);
+    if(s.a)r.branch(true); else {r.branch(false);load_abs(r,0x1803);and_imm(r,0x04);}
+    r.tax();load_abs(r,0x180D);and_imm(r,0x20);
+    if(s.a)r.branch(true); else {r.branch(false);load_abs(r,0x180C);and_imm(r,0x08);}
     r.rts();
 }
 
@@ -907,6 +936,9 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::bm_read: bm_read(routine);break;
     case FirmwareService::bm_write: bm_write(routine);break;
     case FirmwareService::bm_files: bm_files(routine);break;
+    case FirmwareService::cd_fade: cd_fade(routine);break;
+    case FirmwareService::ad_stop: ad_stop(routine);break;
+    case FirmwareService::ad_stat: ad_stat(routine);break;
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

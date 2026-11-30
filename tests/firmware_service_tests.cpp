@@ -210,6 +210,32 @@ void set_args(pce::Bus& b,unsigned ax,unsigned bx,unsigned cx,unsigned dx) {
     for(unsigned i=0;i<4;++i) {(*b.bytes)[0x1F00F8+2*i]=std::uint8_t(args[i]);(*b.bytes)[0x1F00F9+2*i]=std::uint8_t(args[i]>>8);}
 }
 unsigned word(pce::Bus& b,unsigned address) {return ram(b,address)|ram(b,address+1)<<8;}
+// CD/ADPCM routines that never wait on the drive. Cycles from the instruction
+// table: TRB abs 7, and Z after TRB is the result's (the HuC6280 rule).
+void cd_adpcm_status() {
+    const auto device=[] {
+        auto bus=machine();bus->kind[0xFF]=pce::BankKind::io;bus->enable_cd_control();bus->enable_adpcm();return bus;
+    };
+    {   // cd_fade: JMP 4, AND 2, STA 5, RTS 7.
+        auto bus=device();auto& b=*bus;auto services=all();
+        auto s=called(0xE02D);s.a=0xFA;
+        const auto r=run(b,services,s);
+        require(r.exit.a==0x0A && r.exit.cycles==18,"cd_fade result or cycles differ");
+    }
+    {   // ad_stop: JMP 4, two LDA/TRB 18, five STZ 25, RTS 7.
+        auto bus=device();auto& b=*bus;auto services=all();
+        for(const unsigned address:{0x22A5U,0x229DU,0x229EU,0x229FU,0x22A0U})(*b.bytes)[0x1F0000+(address&0x1FFF)]=0x77;
+        const auto r=run(b,services,called(0xE042));
+        for(const unsigned address:{0x22A5U,0x229DU,0x229EU,0x229FU,0x22A0U})require(ram(b,address)==0,"ad_stop state not cleared");
+        require(r.exit.a==0x60 && r.exit.cycles==54 && (r.exit.p&pce::Z) && !(b.adpcm.control&0x60),
+                "ad_stop register, flags or cycles differ");
+    }
+    {   // ad_stat idle: both BNEs fall through, 45 cycles; X = busy, A = playing.
+        auto bus=device();auto& b=*bus;auto services=all();
+        const auto r=run(b,services,called(0xE045));
+        require(r.exit.a==0 && r.exit.x==0 && (r.exit.p&pce::Z) && r.exit.cycles==45,"ad_stat idle result differs");
+    }
+}
 void backup_ram() {
     {   // Unformatted: open fails, closes, and returns A=$FF to the caller.
         auto bus=bram_machine(false);auto& b=*bus;auto services=all();
@@ -459,7 +485,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

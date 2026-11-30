@@ -29,7 +29,8 @@ FIRMWARE_SERVICES = ("ex_getver", "ex_setvec", "ex_bgoff", "ex_spron", "ex_dspon
                      "ex_binbcd", "ma_mul8u",
                      "ex_scrsiz", "ex_dotmod", "ex_imode", "ex_vmode", "ex_hmode", "ex_rcron", "ex_rcroff",
                      "ex_irqon", "ex_setrcr", "ex_setred", "ex_setwrt", "ex_sprdma", "ex_satclr", "ex_sprput",
-                     "ex_scrmod", "ex_colorcmd", "ma_div16u", "ex_joysns")
+                     "ex_scrmod", "ex_colorcmd", "ma_div16u", "ex_joysns",
+                     "bm_free", "bm_read", "bm_write", "bm_files")
 FIRMWARE_CARDS = ("super-3.0",)
 
 

@@ -97,6 +97,10 @@ earlier buttons before the replacement runs.
 | `$E06F` | `ex_scrmod` | Screen mode from A (bits 0, 2), X (width in tiles) and Y (height): VDC R10-R14, the VCE dot clock and MWR via `ex_dotmod`'s body. Out of range: mode 0, 32x30, then A = 1 and C set |
 | `$E0C9` | `ma_div16u` | `_cx = _ax / _bx`, remainder in `_dx`, through the card's banked arithmetic; a zero divisor clears `_cx` and leaves `_dx` |
 | `$E063` | `ex_joysns` | Reads the five multitap ports: `$2228+n` held, `$2232+n` previous, `$222D+n` newly pressed. With the pad's `$2227` bit set, newly pressing SELECT while holding SELECT+RUN sets `$E7` bit 7 and jumps through the reset hook `$2284` (no return) |
+| `$E04B` | `bm_free` | Free backup-RAM bytes in `_cx`, less one entry header, floored at 0 |
+| `$E04E` | `bm_read` | Reads `_cx` bytes at offset `_dx` of the entry named at `_ax` into `_bx`; A = 0 done, 1 not found, 2 bad checksum |
+| `$E051` | `bm_write` | Writes `_cx` bytes from `_bx` at offset `_dx` of the entry named at `_ax`, creating or growing it; A = 0 done, 1 no room |
+| `$E057` | `bm_files` | The name (12 bytes) and data length of entry `_al` into `_bx`; A = 1 past the last entry |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -105,10 +109,23 @@ costs one extra cycle as well. A block transfer inside a routine (`ex_colorcmd`'
 TII and its stub's TIA/TAI) runs through the interpreter's own transfer, with
 its stack pushes, setup cycles and per-byte device timing. Milestone 1 covered the
 first eight routines; milestone 2 adds the VDC and VCE routines; milestone 3 adds
-`ma_div16u` and `ex_joysns`, with the backup-RAM routines next. CD, ADPCM and PSG
+`ma_div16u`, `ex_joysns` and the backup-RAM routines Ys III calls. CD, ADPCM and PSG
 routines, `ex_vsync`, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
+
+### Backup RAM
+
+The four `bm_` routines share the card's open and close. Open saves all eight
+MPRs at `$22B5`, maps BRAM bank `$F7` at MPR4, drops to the slow clock, masks
+interrupts and unlocks BRAM through `$1807`; a volume without the `HUBM`
+signature closes again and returns A = `$FF`. Close restores the MPRs, locks
+BRAM by reading `$1803`, returns to the fast clock and busy-waits on the VDC
+status for the next VBlank edge before `CLI`, so one call takes most of a frame
+(about 5,800 to 107,000 cycles in the verification below). The replacements run
+that wait instruction by instruction against the real VDC status. User buffers
+are reached the card's way, through the saved MPRs mapped at `$A000`. Like the
+card, `bm_read` and `bm_write` treat a zero length as 65,536 bytes.
 
 ## Verifying against the real firmware
 

@@ -39,14 +39,16 @@ pce::FirmwareServices all() {
     return services;
 }
 struct Call {pce::Cpu entry,exit;};
-Call run(pce::Bus& b,pce::FirmwareServices& services,pce::Cpu s) {
+Call run(pce::Bus& b,pce::FirmwareServices& services,pce::Cpu s,bool fast=true) {
     caller(b,s);const auto entry=s;
     b.firmware=&services;
     require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"service did not complete");
     b.firmware=nullptr;
     require(s.pc==0x4003 && s.sp==entry.sp+2,"service did not return to its caller");
     require(s.native_steps==0 && s.interpreter_steps==0,"service counted as an instruction step");
-    require(s.ticks==s.cycles*3,"service ticks differ from cycles at fast speed");
+    const auto ticks=s.ticks-entry.ticks,cycles=s.cycles-entry.cycles;
+    if(fast)require(ticks==cycles*3,"service ticks differ from cycles at fast speed");
+    else require(s.clock_divisor==3 && ticks>cycles*3,"slow-speed service did not return at fast speed");
     return {entry,s};
 }
 
@@ -190,6 +192,69 @@ void joysns() {
         b.firmware=nullptr;
         require(s.pc==0x6000 && s.sp==sp && ram(b,0x20E7)==0x80,"soft reset did not jump through $2284");
     }
+}
+// Backup RAM: a 2 KiB volume in bank $F7, formatted by hand here. Entries are
+// a 16-bit length, a 16-bit negated checksum of the bytes after it, a 12-byte
+// name and the data. Close waits for a VBlank edge, so the VDC raster runs.
+std::unique_ptr<pce::Bus> bram_machine(bool formatted) {
+    auto bus=machine();bus->kind[0xFF]=pce::BankKind::io;bus->enable_video();bus->enable_cd_control();
+    if(formatted) {
+        const std::uint8_t header[]={'H','U','B','M',0x00,0x88,0x10,0x80};
+        bus->load(0x1EE000,header,8);
+    }
+    return bus;
+}
+std::uint8_t bram(pce::Bus& b,unsigned address) {return (*b.bytes)[0x1EE000+(address&0x7FF)];}
+void set_args(pce::Bus& b,unsigned ax,unsigned bx,unsigned cx,unsigned dx) {
+    const unsigned args[]={ax,bx,cx,dx};
+    for(unsigned i=0;i<4;++i) {(*b.bytes)[0x1F00F8+2*i]=std::uint8_t(args[i]);(*b.bytes)[0x1F00F9+2*i]=std::uint8_t(args[i]>>8);}
+}
+unsigned word(pce::Bus& b,unsigned address) {return ram(b,address)|ram(b,address+1)<<8;}
+void backup_ram() {
+    {   // Unformatted: open fails, closes, and returns A=$FF to the caller.
+        auto bus=bram_machine(false);auto& b=*bus;auto services=all();
+        auto s=called(0xE04B);s.mpr[4]=0x42;
+        const auto r=run(b,services,s,false);
+        require(r.exit.a==0xFF && r.exit.mpr==s.mpr && !(r.exit.p&pce::I) && r.exit.clock_divisor==3,
+                "bm_free on an unformatted volume differs");
+        require(ram(b,0x22B5+4)==0x42 && !b.cd.bram_unlocked,"bm open did not save MPRs or lock BRAM again");
+    }
+    auto bus=bram_machine(true);auto& b=*bus;auto services=all();
+    pce::Cpu clock;  // Calls follow each other on one machine: time only moves forward.
+    const auto call=[&](std::uint16_t entry) {
+        auto s=called(entry);s.ticks=clock.ticks;s.cycles=clock.cycles;
+        const auto r=run(b,services,s,false);clock=r.exit;return r;
+    };
+    const std::uint8_t name[12]={'F','I','L','E','-','O','N','E',' ',' ',' ',' '};
+    const std::uint8_t data[5]={0x11,0x22,0x33,0x44,0x55};
+    for(unsigned i=0;i<12;++i)(*b.bytes)[0x1F0400+i]=name[i];
+    for(unsigned i=0;i<5;++i)(*b.bytes)[0x1F0500+i]=data[i];
+    unsigned sum=0;for(auto x:name)sum+=x;for(auto x:data)sum+=x;
+    set_args(b,0x2400,0x2500,5,0);
+    require(call(0xE051).exit.a==0,"bm_write did not create the entry");
+    // Entry at $8010: length 4+12+5, checksum, name, data; the directory ends at $8025.
+    require(bram(b,0x8010)==0x15 && bram(b,0x8011)==0 && (bram(b,0x8012)|bram(b,0x8013)<<8)==((0x10000-sum)&0xFFFF),
+            "bm_write entry header differs");
+    for(unsigned i=0;i<12;++i)require(bram(b,0x8014+i)==name[i],"bm_write name differs");
+    for(unsigned i=0;i<5;++i)require(bram(b,0x8020+i)==data[i],"bm_write data differs");
+    require(bram(b,0x8006)==0x25 && bram(b,0x8007)==0x80 && bram(b,0x8025)==0 && bram(b,0x8026)==0,
+            "bm_write directory end differs");
+    set_args(b,0x2400,0x2600,10,0);  // Asking for 10 reads the 5 there are.
+    require(call(0xE04E).exit.a==0 && word(b,0x20FC)==5,"bm_read result differs");
+    for(unsigned i=0;i<5;++i)require(ram(b,0x2600+i)==data[i],"bm_read data differs");
+    set_args(b,1,0x2700,0,0);
+    require(call(0xE057).exit.a==0 && ram(b,0x20F8)==1,"bm_files result differs");
+    for(unsigned i=0;i<12;++i)require(ram(b,0x2700+i)==name[i],"bm_files name differs");
+    require(ram(b,0x270C)==5 && ram(b,0x270D)==0,"bm_files data length differs");
+    set_args(b,2,0x2700,0,0);
+    require(call(0xE057).exit.a==1,"bm_files past the last entry differs");
+    set_args(b,0,0,0,0);  // $0800 - $25 used - $12 for the next header.
+    require(call(0xE04B).exit.a==0 && word(b,0x20FC)==0x07C9,"bm_free result differs");
+    (*b.bytes)[0x1EE000+0x22]^=0xFF;  // Corrupt one data byte.
+    set_args(b,0x2400,0x2600,5,0);
+    require(call(0xE04E).exit.a==2,"bm_read did not report the bad checksum");
+    (*b.bytes)[0x1F0400]='X';  // Unknown name.
+    require(call(0xE04E).exit.a==1,"bm_read of a missing name differs");
 }
 // VDC register routines: register values, RAM shadows and cycles derived by hand
 // from the instruction table plus the HuC6280's one extra cycle per VDC port access.
@@ -394,7 +459,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

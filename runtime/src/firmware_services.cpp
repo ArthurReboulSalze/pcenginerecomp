@@ -13,6 +13,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_setrcr",0xE0A8},{"ex_setred",0xE0AB},{"ex_setwrt",0xE0AE},{"ex_sprdma",0xE09F},
     {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},{"ex_scrmod",0xE06F},{"ex_colorcmd",0xE0E4},
     {"ma_div16u",0xE0C9},{"ex_joysns",0xE063},
+    {"bm_free",0xE04B},{"bm_read",0xE04E},{"bm_write",0xE051},{"bm_files",0xE057},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -72,8 +73,14 @@ struct Routine {
     }
     void php() {push(static_cast<std::uint8_t>((s.p|B)&~T));charge(3);}
     void plp() {s.p=static_cast<std::uint8_t>(pull()&~B);charge(4);}
-    void tma6() {s.mpr_latch=s.mpr[6];s.a=s.mpr_latch;charge(4);}
-    void tam6() {s.mpr[6]=s.a;s.mpr_latch=s.a;charge(5);}
+    void tma(unsigned index) {s.mpr_latch=s.mpr[index];s.a=s.mpr_latch;charge(4);}  // TMA #(1 << index)
+    void tam(unsigned index) {s.mpr[index]=s.a;s.mpr_latch=s.a;charge(5);}
+    void tma6() {tma(6);}
+    void tam6() {tam(6);}
+    // CSL/CSH: two cycles at the entry speed, the last at the selected one.
+    void speed(unsigned divisor) {
+        s.ticks+=2ULL*s.clock_divisor;s.cycles+=2;cycles+=2;s.clock_divisor=divisor;charge(1);
+    }
     // RTS; the routine's own last one closes it, a subroutine's returns inside it.
     void rts(bool last=true) {
         const auto low=pull(),high=pull();
@@ -463,6 +470,338 @@ void colorcmd(Routine& r) {
     r.write(0x221F,0);r.charge(5);r.rts();
 }
 
+// Backup RAM: the card's file system in bank $F7 (mapped at $8000 while open).
+// Header: "HUBM", $8004/$8005 end of BRAM, $8006/$8007 end of used space; the
+// directory starts at $8010. An entry is a 16-bit length, a 16-bit checksum
+// and a 12-byte name, followed by its data. Every routine opens BRAM (saving
+// all eight MPRs at $22B5, slow speed, interrupts off, $1807 unlock) and
+// closes it, which waits for a VBlank edge on the VDC status. Each operation
+// below is one card instruction, in order, with its documented cycles.
+struct Bram {
+    Routine& r;
+    Cpu& s;
+    explicit Bram(Routine& routine):r(routine),s(routine.s) {}
+    std::uint16_t zp_addr(std::uint8_t z) const {return static_cast<std::uint16_t>(0x2000|z);}
+    std::uint16_t ptr(std::uint8_t z) {
+        return static_cast<std::uint16_t>(r.read(zp_addr(z))|(unsigned(r.read(zp_addr(static_cast<std::uint8_t>(z+1))))<<8));
+    }
+    std::uint16_t idy(std::uint8_t z) {return static_cast<std::uint16_t>(ptr(z)+s.y);}
+    void load(std::uint16_t address,unsigned cycles) {s.a=r.read(address);s.nz(s.a);r.charge(cycles);}
+    void store(std::uint16_t address,std::uint8_t value,unsigned cycles) {r.store(address,value,cycles);}
+    // LDA/STA/ADC/SBC/ORA/CMP by mode: zp 4, abs and abs,X 5, (zp) and (zp),Y 7, #imm 2.
+    void lda_imm(std::uint8_t v) {r.lda(v);}
+    void lda_zp(std::uint8_t z) {load(zp_addr(z),4);}
+    void lda_abs(std::uint16_t a) {load(a,5);}
+    void lda_idy(std::uint8_t z) {load(idy(z),7);}
+    void lda_zpi(std::uint8_t z) {load(ptr(z),7);}
+    void sta_zp(std::uint8_t z) {store(zp_addr(z),s.a,4);}
+    void sta_abs(std::uint16_t a) {store(a,s.a,5);}
+    void sta_idy(std::uint8_t z) {store(idy(z),s.a,7);}
+    void sta_zpi(std::uint8_t z) {store(ptr(z),s.a,7);}
+    void stz_zp(std::uint8_t z) {store(zp_addr(z),0,4);}
+    void adc_imm(std::uint8_t v) {r.adc(v);r.charge(2);}
+    void adc_zp(std::uint8_t z) {r.adc(r.read(zp_addr(z)));r.charge(4);}
+    void adc_abs(std::uint16_t a) {r.adc(r.read(a));r.charge(5);}
+    void adc_idy(std::uint8_t z) {r.adc(r.read(idy(z)));r.charge(7);}
+    void adc_zpi(std::uint8_t z) {r.adc(r.read(ptr(z)));r.charge(7);}
+    void sbc_imm(std::uint8_t v) {r.sbc(v);r.charge(2);}
+    void sbc_zp(std::uint8_t z) {r.sbc(r.read(zp_addr(z)));r.charge(4);}
+    void sbc_abs(std::uint16_t a) {r.sbc(r.read(a));r.charge(5);}
+    void sbc_idy(std::uint8_t z) {r.sbc(r.read(idy(z)));r.charge(7);}
+    void sbc_zpi(std::uint8_t z) {r.sbc(r.read(ptr(z)));r.charge(7);}
+    void ora_zp(std::uint8_t z) {s.a|=r.read(zp_addr(z));s.nz(s.a);r.charge(4);}
+    void ora_abs(std::uint16_t a) {s.a|=r.read(a);s.nz(s.a);r.charge(5);}
+    void ora_idy(std::uint8_t z) {s.a|=r.read(idy(z));s.nz(s.a);r.charge(7);}
+    void ora_imm(std::uint8_t v) {s.a|=v;s.nz(s.a);r.charge(2);}
+    void and_imm(std::uint8_t v) {s.a&=v;s.nz(s.a);r.charge(2);}
+    void cmp_imm(std::uint8_t v) {r.compare(s.a,v);r.charge(2);}
+    void cmp_zp(std::uint8_t z) {r.compare(s.a,r.read(zp_addr(z)));r.charge(4);}
+    void cmp_abs(std::uint16_t a) {r.compare(s.a,r.read(a));r.charge(5);}
+    void cmp_idy(std::uint8_t z) {r.compare(s.a,r.read(idy(z)));r.charge(7);}
+    void cmp_zpi(std::uint8_t z) {r.compare(s.a,r.read(ptr(z)));r.charge(7);}
+    void cpy_imm(std::uint8_t v) {r.compare(s.y,v);r.charge(2);}
+    void rmw(std::uint16_t address,int delta,unsigned cycles) {  // INC/DEC
+        const auto value=static_cast<std::uint8_t>(r.read(address)+delta);s.nz(value);store(address,value,cycles);
+    }
+    void inc_zp(std::uint8_t z) {rmw(zp_addr(z),1,6);}
+    void dec_zp(std::uint8_t z) {rmw(zp_addr(z),-1,6);}
+    void inc_abs(std::uint16_t a) {rmw(a,1,7);}
+    void dec_abs(std::uint16_t a) {rmw(a,-1,7);}
+    void ldx_imm(std::uint8_t v) {s.x=v;s.nz(s.x);r.charge(2);}
+    void ldy_imm(std::uint8_t v) {s.y=v;s.nz(s.y);r.charge(2);}
+    void cly() {s.y=0;r.charge(2);}
+    void cla() {r.cla();}
+    void iny() {++s.y;s.nz(s.y);r.charge(2);}
+    void dey() {--s.y;s.nz(s.y);r.charge(2);}
+    void dex() {r.dex();}
+    void tax() {r.tax();}
+    void txa() {r.txa();}
+    void tya() {r.tya();}
+    void sec() {r.flag(C,true);r.charge(2);}
+    void clc() {r.clc();}
+    void pha() {r.push(s.a);r.charge(3);}
+    void phx() {r.push(s.x);r.charge(3);}
+    void pla() {s.a=r.pull();s.nz(s.a);r.charge(4);}
+    void rol_a() {r.rol_a();}
+    bool z() const {return (s.p&Z)!=0;}
+    bool c() const {return (s.p&C)!=0;}
+    bool n() const {return (s.p&N)!=0;}
+    void jsr(std::uint16_t at) {r.call(static_cast<std::uint16_t>(at+2),7);}
+    void rts() {r.rts(false);}
+
+    // $FC62: save MPRs, map BRAM at MPR4, slow speed, SEI, unlock.
+    void map_in() {
+        pha();
+        for(unsigned i=0;i<8;++i) {r.tma(i);sta_abs(static_cast<std::uint16_t>(0x22B5+i));}
+        lda_imm(0xF7);r.tam(4);r.speed(12);r.flag(I,true);r.charge(2);
+        lda_imm(0x80);sta_abs(0x1807);pla();rts();
+    }
+    // $FC98: restore MPRs, lock, fast speed, wait for a VBlank edge, CLI.
+    void close(bool last) {
+        pha();
+        for(unsigned i=0;i<8;++i) {lda_abs(static_cast<std::uint16_t>(0x22B5+i));r.tam(i);}
+        lda_abs(0x1803);r.speed(3);
+        lda_imm(0x05);sta_abs(0x0000);lda_zp(0xF3);ora_imm(0x08);sta_abs(0x0002);
+        do {lda_abs(0x0000);and_imm(0x20);r.branch(!z());} while(!z());
+        do {lda_abs(0x0000);and_imm(0x20);r.branch(z());} while(z());
+        lda_zp(0xF3);sta_abs(0x0002);lda_zp(0xF7);sta_abs(0x0000);pla();
+        r.flag(I,false);r.charge(2);r.rts(last);
+    }
+    // $FC4B: open and check "HUBM"; without it, close and return A=$FF to the
+    // routine's caller (the PLAs drop this JSR's return address).
+    bool open(std::uint16_t at) {
+        jsr(at);r.call(0xFC4C,8);map_in();
+        static constexpr std::uint8_t signature[]={'H','U','B','M'};
+        ldx_imm(3);
+        for(;;) {
+            // CMP $F8C2,X: the card's own copy of the signature.
+            lda_abs(static_cast<std::uint16_t>(0x8000+s.x));r.compare(s.a,signature[s.x]);r.charge(5);
+            if(!z()) {r.branch(true);break;}
+            r.branch(false);dex();r.branch(!n());
+            if(n()) {rts();return true;}
+        }
+        r.call(0xFC5C,8);close(false);pla();pla();lda_imm(0xFF);r.rts();
+        return false;
+    }
+    // $FD94: map the pointer at $EE through the saved MPRs into MPR5/6 at $A000.
+    void map_pointer(std::uint16_t at) {
+        jsr(at);
+        lda_zp(0xEF);rol_a();rol_a();rol_a();rol_a();and_imm(0x07);tax();
+        lda_abs(static_cast<std::uint16_t>(0x22B5+s.x));r.tam(5);
+        lda_abs(static_cast<std::uint16_t>(0x22B6+s.x));r.tam(6);
+        lda_zp(0xEF);and_imm(0x1F);ora_imm(0xA0);sta_zp(0xEF);rts();
+    }
+    // $FDB0: decrement the count at $22B3; Z when it reaches zero.
+    void count_down(std::uint16_t at) {
+        jsr(at);lda_abs(0x22B3);
+        if(!z()) r.branch(true); else {r.branch(false);dec_abs(0x22B4);}
+        dec_abs(0x22B3);lda_abs(0x22B3);ora_abs(0x22B4);rts();
+    }
+    // $FD30 (from $EC to $EE) and $FD45 (from $EE to $EC): copy $22B3 bytes.
+    void copy(std::uint16_t at,bool to_user) {
+        const std::uint16_t base=to_user ? 0xFD30:0xFD45;
+        jsr(at);map_pointer(base);cly();
+        do {
+            if(to_user) {lda_idy(0xEC);sta_idy(0xEE);} else {lda_idy(0xEE);sta_idy(0xEC);}
+            iny();
+            if(s.y) r.branch(true); else {r.branch(false);inc_zp(0xED);inc_zp(0xEF);}
+            count_down(static_cast<std::uint16_t>(base+0x0F));r.branch(!z());
+        } while(!z());
+        rts();
+    }
+    // $FD5A: direction for an overlapping move; a backward move starts at the end.
+    void direction(std::uint16_t at) {
+        jsr(at);
+        lda_zp(0xEC);sec();sbc_zp(0xEE);lda_zp(0xED);sbc_zp(0xEF);
+        if(c()) {r.branch(true);ldx_imm(0x02);rts();return;}
+        r.branch(false);count_down(0xFD65);
+        lda_zp(0xEC);clc();adc_abs(0x22B3);sta_zp(0xEC);lda_zp(0xED);adc_abs(0x22B4);sta_zp(0xED);
+        lda_zp(0xEE);clc();adc_abs(0x22B3);sta_zp(0xEE);lda_zp(0xEF);adc_abs(0x22B4);sta_zp(0xEF);
+        inc_abs(0x22B3);
+        if(!z()) r.branch(true); else {r.branch(false);inc_abs(0x22B4);}
+        ldx_imm(0x00);rts();
+    }
+    // $FCEC: move $22B3 bytes from $EC to $EE inside BRAM, then terminate the directory.
+    void move(std::uint16_t at) {
+        jsr(at);lda_abs(0x22B3);ora_abs(0x22B4);
+        if(z()) r.branch(true);
+        else {
+            r.branch(false);direction(0xFCF4);cly();txa();
+            if(z()) {
+                r.branch(false);
+                do {
+                    lda_idy(0xEC);sta_idy(0xEE);tya();
+                    if(!z()) r.branch(true); else {r.branch(false);dec_zp(0xED);dec_zp(0xEF);}
+                    dey();count_down(0xFD07);r.branch(!z());
+                } while(!z());
+                r.branch(true);  // BEQ to the terminator.
+            } else {
+                r.branch(true);
+                do {
+                    lda_idy(0xEC);sta_idy(0xEE);iny();
+                    if(s.y) r.branch(true); else {r.branch(false);inc_zp(0xED);inc_zp(0xEF);}
+                    count_down(0xFD19);r.branch(!z());
+                } while(!z());
+            }
+        }
+        lda_abs(0x8006);sta_zp(0xEC);lda_abs(0x8007);sta_zp(0xED);ldy_imm(0x01);cla();sta_zpi(0xEC);sta_idy(0xEC);rts();
+    }
+    // $FC15: sum of the entry's bytes after its header into $EE/$EF.
+    void checksum(std::uint16_t at) {
+        jsr(at);
+        lda_zp(0xF0);sta_zp(0xEC);lda_zp(0xF1);sta_zp(0xED);ldy_imm(0x01);
+        lda_zpi(0xEC);sec();sbc_imm(0x04);sta_abs(0x22B3);lda_idy(0xEC);sbc_imm(0x00);sta_abs(0x22B4);
+        stz_zp(0xEE);stz_zp(0xEF);ldy_imm(0x04);
+        do {
+            lda_idy(0xEC);clc();adc_zp(0xEE);sta_zp(0xEE);cla();adc_zp(0xEF);sta_zp(0xEF);iny();
+            if(s.y) r.branch(true); else {r.branch(false);inc_zp(0xED);}
+            count_down(0xFC45);r.branch(!z());
+        } while(!z());
+        rts();
+    }
+    // $FB5F: the requested span ($FE offset, $FC length) against the entry's
+    // data; $EC = first byte, $22B3 = length, N = past the end.
+    void span(std::uint16_t at) {
+        jsr(at);
+        lda_zp(0xFE);clc();adc_zp(0xFC);sta_zp(0xEE);lda_zp(0xFF);adc_zp(0xFD);sta_zp(0xEF);
+        lda_zp(0xEE);clc();adc_imm(0x10);sta_zp(0xEE);lda_zp(0xEF);adc_imm(0x00);sta_zp(0xEF);
+        ldy_imm(0x01);lda_zp(0xEE);sec();sbc_zpi(0xF0);sta_zp(0xEE);lda_zp(0xEF);sbc_idy(0xF0);sta_zp(0xEF);
+        lda_zp(0xF0);clc();adc_imm(0x10);sta_zp(0xEC);lda_zp(0xF1);adc_imm(0x00);sta_zp(0xED);
+        lda_zp(0xFE);clc();adc_zp(0xEC);sta_zp(0xEC);lda_zp(0xFF);adc_zp(0xED);sta_zp(0xED);
+        lda_zp(0xFC);sta_abs(0x22B3);lda_zp(0xFD);sta_abs(0x22B4);lda_zp(0xEF);rts();
+    }
+    void step_back_header() {  // $F0 -= 4
+        lda_zp(0xF0);sec();sbc_imm(0x04);sta_zp(0xF0);lda_zp(0xF1);sbc_imm(0x00);sta_zp(0xF1);
+    }
+    // $FBAF: find the entry named at $F8 (12 bytes); C clear and $F0 = entry, or C set.
+    void find(std::uint16_t at) {
+        jsr(at);lda_zp(0xF8);sta_zp(0xEE);lda_zp(0xF9);sta_zp(0xEF);map_pointer(0xFBB7);
+        lda_imm(0x10);sta_zp(0xF0);lda_imm(0x80);sta_zp(0xF1);
+        for(;;) {
+            ldy_imm(0x01);lda_zpi(0xF0);ora_idy(0xF0);
+            if(z()) {r.branch(true);sec();rts();return;}
+            r.branch(false);
+            lda_zp(0xF0);clc();adc_imm(0x04);sta_zp(0xF0);lda_zp(0xF1);adc_imm(0x00);sta_zp(0xF1);cly();
+            bool same=true;
+            do {
+                lda_idy(0xEE);cmp_idy(0xF0);
+                if(!z()) {r.branch(true);same=false;break;}
+                r.branch(false);iny();cpy_imm(0x0C);r.branch(!c());
+            } while(!c());
+            step_back_header();
+            if(same) {clc();rts();return;}
+            ldy_imm(0x01);lda_idy(0xF0);pha();lda_zpi(0xF0);clc();adc_zp(0xF0);sta_zp(0xF0);
+            pla();adc_zp(0xF1);sta_zp(0xF1);r.charge(4);  // JMP $FBC2
+        }
+    }
+    // $FAFB: append an empty entry named at $F8 at the end of the used space.
+    void create(std::uint16_t at) {
+        jsr(at);
+        lda_abs(0x8006);sta_zp(0xF0);lda_abs(0x8007);sta_zp(0xF1);
+        lda_abs(0x8004);sec();sbc_zp(0xF0);sta_zp(0xEC);lda_abs(0x8005);sbc_zp(0xF1);sta_zp(0xED);
+        lda_zp(0xEE);cmp_imm(0x10);lda_zp(0xEF);sbc_imm(0x00);
+        if(!c()) {r.branch(true);sec();rts();return;}
+        r.branch(false);
+        lda_zp(0xF0);clc();adc_imm(0x04);sta_zp(0xEC);lda_zp(0xF1);adc_imm(0x00);sta_zp(0xED);
+        lda_zp(0xF8);sta_zp(0xEE);lda_zp(0xF9);sta_zp(0xEF);map_pointer(0xFB33);cly();
+        do {lda_idy(0xEE);sta_idy(0xEC);iny();cpy_imm(0x0C);r.branch(!z());} while(!z());
+        lda_abs(0x8006);clc();adc_imm(0x10);sta_abs(0x8006);lda_abs(0x8007);adc_imm(0x00);sta_abs(0x8007);
+        ldy_imm(0x01);lda_imm(0x10);sta_zpi(0xF0);lda_imm(0x00);sta_idy(0xF0);clc();rts();
+    }
+    void finish(std::uint8_t result) {lda_imm(result);r.charge(4);close(true);}  // LDA #n; JMP $FC98
+};
+void bm_free(Routine& r) {  // $F8D1: free bytes in _cx ($FC), less an entry header, floor 0.
+    Bram b(r);r.charge(4);
+    if(!b.open(0xF8D1))return;
+    b.lda_abs(0x8004);b.sec();b.sbc_abs(0x8006);b.sta_zp(0xFC);b.lda_abs(0x8005);b.sbc_abs(0x8007);b.sta_zp(0xFD);
+    b.lda_zp(0xFC);b.sec();b.sbc_imm(0x12);b.sta_zp(0xFC);b.lda_zp(0xFD);b.sbc_imm(0x00);b.sta_zp(0xFD);
+    if(!b.n()) r.branch(true); else {r.branch(false);b.stz_zp(0xFC);b.stz_zp(0xFD);}
+    b.cla();r.charge(4);b.close(true);
+}
+// $F8FC: read _cx bytes at offset _dx of the entry named at _ax into _bx.
+// A = 0 done, 1 not found, 2 bad checksum; _cx = bytes read.
+void bm_read(Routine& r) {
+    Bram b(r);auto& s=r.s;r.charge(4);
+    if(!b.open(0xF8FC))return;
+    b.find(0xF8FF);
+    if(b.c()) {r.branch(true);b.finish(0x01);return;}
+    r.branch(false);b.ldy_imm(0x01);b.lda_zp(0xFF);b.cmp_idy(0xF0);
+    if(!b.z()) r.branch(true); else {r.branch(false);b.lda_zp(0xFE);b.cmp_zpi(0xF0);}
+    if(b.c()) {r.branch(true);b.stz_zp(0xFD);b.stz_zp(0xFC);b.cla();r.charge(4);b.close(true);return;}
+    r.branch(false);b.checksum(0xF912);
+    b.ldy_imm(0x02);b.lda_idy(0xF0);b.iny();b.clc();b.adc_zp(0xEE);b.sta_zp(0xEE);
+    b.lda_idy(0xF0);b.adc_zp(0xEF);b.ora_zp(0xEE);b.pha();
+    b.span(0xF926);
+    if(b.n()) r.branch(true);
+    else {
+        r.branch(false);
+        b.lda_abs(0x22B3);b.sec();b.sbc_zp(0xEE);b.sta_abs(0x22B3);b.lda_abs(0x22B4);b.sbc_zp(0xEF);b.sta_abs(0x22B4);
+    }
+    b.lda_abs(0x22B3);b.sta_zp(0xFC);b.lda_abs(0x22B4);b.sta_zp(0xFD);b.ora_abs(0x22B3);
+    if(b.z()) r.branch(true);
+    else {r.branch(false);b.lda_zp(0xFA);b.sta_zp(0xEE);b.lda_zp(0xFB);b.sta_zp(0xEF);b.copy(0xF953,true);}
+    b.pla();
+    if(s.a) {r.branch(true);b.finish(0x02);return;}
+    r.branch(false);r.charge(4);b.close(true);
+}
+// $F96E: write _cx bytes from _bx at offset _dx of the entry named at _ax,
+// creating it (and growing it) as needed. A = 0 done, 1 no room.
+void bm_write(Routine& r) {
+    Bram b(r);r.charge(4);
+    if(!b.open(0xF96E))return;
+    b.find(0xF971);
+    if(!b.c()) r.branch(true);
+    else {
+        r.branch(false);b.create(0xF976);
+        if(!b.c()) r.branch(true); else {r.branch(false);r.charge(4);b.finish(0x01);return;}
+    }
+    b.span(0xF97E);
+    if(b.n()) {r.branch(false);r.charge(4);}  // BPL not taken; JMP $FA0E
+    else {
+        r.branch(true);
+        b.lda_zp(0xEE);b.sta_abs(0x22B3);b.lda_zp(0xEF);b.sta_abs(0x22B4);
+        b.lda_abs(0x8006);b.clc();b.adc_abs(0x22B3);b.sta_zp(0xEE);b.lda_abs(0x8007);b.adc_abs(0x22B4);b.sta_zp(0xEF);
+        b.lda_zp(0xEE);b.clc();b.adc_imm(0x02);b.sta_zp(0xEC);b.lda_zp(0xEF);b.adc_imm(0x00);b.sta_zp(0xED);
+        b.lda_abs(0x8004);b.cmp_zp(0xEC);b.lda_abs(0x8005);b.sbc_zp(0xED);
+        if(!b.c()) {r.branch(true);b.finish(0x01);return;}
+        r.branch(false);
+        b.lda_zp(0xEE);b.sta_abs(0x8006);b.lda_zp(0xEF);b.sta_abs(0x8007);
+        b.ldy_imm(0x01);b.lda_zpi(0xF0);b.clc();b.adc_zp(0xF0);b.sta_zp(0xEE);b.sta_zp(0xEC);
+        b.lda_idy(0xF0);b.adc_zp(0xF1);b.sta_zp(0xEF);b.sta_zp(0xED);
+        b.ldy_imm(0x01);b.lda_abs(0x22B3);b.clc();b.adc_zpi(0xF0);b.sta_zpi(0xF0);
+        b.lda_abs(0x22B4);b.adc_idy(0xF0);b.sta_idy(0xF0);
+        b.lda_abs(0x22B3);b.clc();b.adc_zp(0xEE);b.sta_zp(0xEE);b.lda_abs(0x22B4);b.adc_zp(0xEF);b.sta_zp(0xEF);
+        b.lda_abs(0x8006);b.sec();b.sbc_zp(0xEC);b.sta_abs(0x22B3);b.lda_abs(0x8007);b.sbc_zp(0xED);b.sta_abs(0x22B4);
+        b.move(0xFA08);b.span(0xFA0B);
+    }
+    b.lda_zp(0xFA);b.sta_zp(0xEE);b.lda_zp(0xFB);b.sta_zp(0xEF);b.copy(0xFA16,false);b.checksum(0xFA19);
+    b.ldy_imm(0x02);b.cla();b.sec();b.sbc_zp(0xEE);b.sta_idy(0xF0);b.iny();b.cla();b.sbc_zp(0xEF);b.sta_idy(0xF0);
+    b.cla();r.charge(4);b.close(true);
+}
+// $FA8B: the name of entry _al (1-based) into _bx; 12 name bytes and the data
+// length minus 16. A = 0, or 1 past the last entry; _al = index reached.
+void bm_files(Routine& r) {
+    Bram b(r);r.charge(4);
+    if(!b.open(0xFA8B))return;
+    b.lda_imm(0x10);b.sta_zp(0xF0);b.lda_imm(0x80);b.sta_zp(0xF1);
+    b.lda_zp(0xF8);b.sta_abs(0x22B3);b.stz_zp(0xF8);b.ldy_imm(0x01);
+    for(;;) {  // The BRA returns past the LDY: Y stays 1.
+        b.lda_zpi(0xF0);b.ora_idy(0xF0);
+        if(b.z()) {r.branch(true);b.finish(0x01);return;}
+        r.branch(false);b.inc_zp(0xF8);b.dec_abs(0x22B3);
+        if(b.z()) {r.branch(true);break;}
+        r.branch(false);
+        b.lda_idy(0xF0);b.pha();b.lda_zpi(0xF0);b.clc();b.adc_zp(0xF0);b.sta_zp(0xF0);b.pla();b.adc_zp(0xF1);b.sta_zp(0xF1);
+        r.branch(true);  // BRA
+    }
+    b.lda_zpi(0xF0);b.sec();b.sbc_imm(0x10);b.tax();b.lda_idy(0xF0);b.sbc_imm(0x00);b.pha();b.phx();
+    b.lda_zp(0xF0);b.clc();b.adc_imm(0x04);b.sta_zp(0xF0);b.lda_zp(0xF1);b.adc_imm(0x00);b.sta_zp(0xF1);
+    b.lda_zp(0xFA);b.sta_zp(0xEE);b.lda_zp(0xFB);b.sta_zp(0xEF);b.map_pointer(0xFADE);b.cly();
+    do {b.lda_idy(0xF0);b.sta_idy(0xEE);b.iny();b.cpy_imm(0x0C);r.branch(!b.c());} while(!b.c());
+    b.pla();b.sta_idy(0xEE);b.iny();b.pla();b.sta_idy(0xEE);
+    b.cla();r.charge(4);b.close(true);
+}
+
 bool comparable(const FirmwareAccess& access) {
     return access.write || access.fixed_vdc || (access.physical>>13)==0xFF; // RAM/ROM reads have no effect
 }
@@ -541,7 +880,9 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     if(s.pc!=firmware_service_info(service).entry || s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
     require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u ||
                   service==FirmwareService::ex_sprput || service==FirmwareService::ex_scrmod ||
-                  service==FirmwareService::ma_div16u);
+                  service==FirmwareService::ma_div16u || service==FirmwareService::bm_free ||
+                  service==FirmwareService::bm_read || service==FirmwareService::bm_write ||
+                  service==FirmwareService::bm_files);
     bus.begin_instruction(s);
     Routine routine{bus,s};
     switch(service) {
@@ -562,6 +903,10 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::ex_colorcmd: colorcmd(routine);break;
     case FirmwareService::ma_div16u: div16u(routine);break;
     case FirmwareService::ex_joysns: joysns(routine);break;
+    case FirmwareService::bm_free: bm_free(routine);break;
+    case FirmwareService::bm_read: bm_read(routine);break;
+    case FirmwareService::bm_write: bm_write(routine);break;
+    case FirmwareService::bm_files: bm_files(routine);break;
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

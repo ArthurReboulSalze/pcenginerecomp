@@ -76,6 +76,16 @@ replaced routine now applies scripted input before each instruction it models,
 and the host derives the event in force from the tick, so the verifier's rewind
 restores it. Replace mode ends in the identical final host state.
 
+The backup-RAM routines complete milestone 3 (30 services): `bm_free`,
+`bm_read`, `bm_write` and `bm_files`. The private driver formatted BRAM with the
+real `bm_format`, then exercised an unformatted open (A = `$FF`), creating,
+growing (which moves the next entry) and overwriting entries, the directory
+listing past its end, a clamped read, a read past the end, a missing name, a
+write with no room, and a read after corrupting a data byte behind the card's
+back (bad checksum, A = 2). All 21 calls matched, 5,784 to 107,064 cycles each
+including the close's VBlank wait, and replace mode ends in the identical final
+host state.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

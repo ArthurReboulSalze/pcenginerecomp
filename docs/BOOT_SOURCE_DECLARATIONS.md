@@ -82,7 +82,8 @@ cannot be used to invent those mirrors in a payload sandbox.
 Use [source sets](SOURCE_SETS.md) to combine the payload and BIOS members.
 Consumer verification checks each role against the actual boot recipe. This
 adds compiler source contracts; it does not alter existing runtime maps or
-simulate firmware services.
+simulate firmware services. Routine replacement is a separate opt-in package
+section; see [FIRMWARE_SERVICES.md](FIRMWARE_SERVICES.md).
 
 ## Validate, emit and prepare
 

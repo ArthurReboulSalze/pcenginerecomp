@@ -21,7 +21,8 @@ read-only ROM and enables the [clocked CD-control/volatile-BRAM profile](CD_CONT
 and [clocked single-VDC profile](VDC.md), plus released two-button
 [joypad I/O](INPUT.md) with the explicit USA region profile.
 It never downloads firmware, patches it, supplies substitute
-services, or implicitly writes settings/saves. Firmware bytes and translations belong
+services unless a package opts in to [System Card routine replacement](FIRMWARE_SERVICES.md),
+or implicitly writes settings/saves. Firmware bytes and translations belong
 under ignored `.local/`, never in a public package.
 
 ```sh

@@ -1,0 +1,310 @@
+#include "pce/firmware_services.hpp"
+#include "pce/checkpoint.hpp"
+#include <algorithm>
+#include <sstream>
+
+namespace pce {
+namespace {
+constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
+    {"ex_getver",0xE05A},{"ex_setvec",0xE05D},{"ex_bgoff",0xE08D},{"ex_spron",0xE090},
+    {"ex_dspon",0xE096},{"ex_dspoff",0xE099},{"ex_binbcd",0xE0B4},{"ma_mul8u",0xE0BD},
+}};
+
+// Guest-visible primitives with the interpreter's own operation semantics.
+// Each charges the documented HuC6280 cycles of the instruction it stands for;
+// nothing retires until the whole routine has completed.
+struct Routine {
+    Bus& bus;
+    Cpu& s;
+    unsigned cycles=0;
+    std::uint8_t read(std::uint16_t address) {return bus.read(s,address);}
+    void write(std::uint16_t address,std::uint8_t value) {bus.write(s,address,value);}
+    std::uint8_t zp(std::uint8_t address) {return read(static_cast<std::uint16_t>(0x2000|address));}
+    void zp(std::uint8_t address,std::uint8_t value) {write(static_cast<std::uint16_t>(0x2000|address),value);}
+    void charge(unsigned count) {cycles+=count;}
+    void push(std::uint8_t value) {pce::push(bus,s,value);}
+    std::uint8_t pull() {return pce::pop(bus,s);}
+    void push_word(std::uint16_t value) {push(static_cast<std::uint8_t>(value>>8));push(static_cast<std::uint8_t>(value));}
+    void flag(std::uint8_t mask,bool on) {s.p=static_cast<std::uint8_t>(on ? s.p|mask:s.p&~mask);}
+    // Binary-mode arithmetic only; services refuse an entry with D set.
+    void adc(std::uint8_t value) {
+        const unsigned sum=s.a+value+(s.p&C ? 1U:0U);
+        flag(V,(~(s.a^value)&(s.a^sum)&0x80)!=0);flag(C,sum>0xFF);
+        s.a=static_cast<std::uint8_t>(sum);s.nz(s.a);
+    }
+    void sbc(std::uint8_t value) {adc(static_cast<std::uint8_t>(~value));}
+    void compare(std::uint8_t reg,std::uint8_t value) {
+        flag(C,reg>=value);s.nz(static_cast<std::uint8_t>(reg-value));
+    }
+    void asl_a() {flag(C,(s.a&0x80)!=0);s.a=static_cast<std::uint8_t>(s.a<<1);s.nz(s.a);charge(2);}
+    void rol_a() {
+        const bool carry=(s.p&C)!=0;flag(C,(s.a&0x80)!=0);
+        s.a=static_cast<std::uint8_t>((s.a<<1)|(carry ? 1:0));s.nz(s.a);charge(2);
+    }
+    void sax() {std::swap(s.a,s.x);charge(3);}
+    void bit(std::uint8_t address,unsigned bit,bool set) { // RMBn/SMBn zero page
+        const auto value=zp(address);const auto mask=static_cast<std::uint8_t>(1U<<bit);
+        zp(address,static_cast<std::uint8_t>(set ? value|mask:value&~mask));charge(7);
+    }
+    void php() {push(static_cast<std::uint8_t>((s.p|B)&~T));charge(3);}
+    void plp() {s.p=static_cast<std::uint8_t>(pull()&~B);charge(4);}
+    void tma6() {s.mpr_latch=s.mpr[6];s.a=s.mpr_latch;charge(4);}
+    void tam6() {s.mpr[6]=s.a;s.mpr_latch=s.a;charge(5);}
+    void rts() {
+        const auto low=pull(),high=pull();
+        s.pc=static_cast<std::uint16_t>((low|(unsigned(high)<<8))+1);charge(7);
+    }
+    void branch(bool taken) {charge(taken ? 4:2);}
+};
+
+void require_entry(const Cpu& s,FirmwareService service,bool arithmetic) {
+    const auto* name=firmware_service_info(service).name;
+    if(s.mpr[0]!=0xFF || s.mpr[1]!=0xF8)
+        throw Fault(std::string("firmware service ")+name+" requires MPR0=$FF and MPR1=$F8 at entry");
+    if(s.p&T)throw Fault(std::string("firmware service ")+name+" entered with T set");
+    if(arithmetic && (s.p&D))throw Fault(std::string("firmware service ")+name+" requires binary mode (D clear)");
+}
+
+void getver(Routine& r) {
+    // The card's own version bytes, read through its mapped bank.
+    r.charge(4);r.s.x=r.read(0xFEDB);r.s.nz(r.s.x);r.charge(5);
+    r.s.y=r.read(0xFEDC);r.s.nz(r.s.y);r.charge(5);r.rts();
+}
+void setvec(Routine& r) {
+    auto& s=r.s;
+    r.charge(4);r.php();r.flag(I,true);r.charge(2);r.compare(s.a,6);r.charge(2);
+    if(s.a==6) {
+        // Reset hook: $2284/$2285 = X/Y.
+        r.branch(false);r.write(0x2284,s.x);r.charge(5);r.write(0x2285,s.y);r.charge(5);r.branch(true);
+    } else {
+        // Vector A at $2200+2A; leaves X = 2A+1 and stack bytes below SP.
+        r.branch(true);r.push(s.a);r.charge(3);r.push(s.y);r.charge(3);r.push(s.x);r.charge(3);
+        r.asl_a();s.x=s.a;s.nz(s.x);r.charge(2);
+        s.a=r.pull();s.nz(s.a);r.charge(4);r.write(static_cast<std::uint16_t>(0x2200+s.x),s.a);r.charge(5);
+        ++s.x;s.nz(s.x);r.charge(2);
+        s.a=r.pull();s.nz(s.a);r.charge(4);r.write(static_cast<std::uint16_t>(0x2200+s.x),s.a);r.charge(5);
+        s.a=r.pull();s.nz(s.a);r.charge(4);
+    }
+    r.plp();r.rts();
+}
+// CR shadow at $20F3: bit 6 sprites, bit 7 background; applied at VBlank.
+void display(Routine& r,FirmwareService service) {
+    r.charge(4);
+    switch(service) {
+    case FirmwareService::ex_bgoff: r.bit(0xF3,7,false);break;
+    case FirmwareService::ex_spron: r.bit(0xF3,6,true);break;
+    case FirmwareService::ex_dspon: r.bit(0xF3,6,true);r.bit(0xF3,7,true);break;
+    default: r.bit(0xF3,6,false);r.bit(0xF3,7,false);break;
+    }
+    r.rts();
+}
+void binbcd(Routine& r) {
+    auto& s=r.s;
+    r.charge(4);r.compare(s.a,0x64);r.charge(2);
+    if(s.p&C) {r.branch(true);r.rts();return;} // 100 or more: C set, A unchanged.
+    r.branch(false);r.push(s.x);r.charge(3);s.x=0xFF;s.nz(s.x);r.charge(2);r.flag(C,true);r.charge(2);
+    for(;;) { // Tens by repeated subtraction.
+        ++s.x;s.nz(s.x);r.charge(2);r.sbc(0x0A);r.charge(2);
+        if(!(s.p&C)) {r.branch(false);break;}
+        r.branch(true);
+    }
+    r.adc(0x0A);r.charge(2);r.sax();
+    for(unsigned shift=0;shift<4;++shift)r.asl_a();
+    r.zp(0xEC,s.x);r.charge(4);r.adc(r.zp(0xEC));r.charge(4);
+    s.x=r.pull();s.nz(s.x);r.charge(4);r.flag(C,false);r.charge(2);r.rts();
+}
+void mul8u(Routine& r) {
+    auto& s=r.s;
+    // Banks the arithmetic code into MPR6, saving the old bank at $22BB.
+    r.charge(4);r.push_word(0xFDE0);r.charge(8);
+    r.push(s.a);r.charge(3);r.tma6();r.write(0x22BB,s.a);r.charge(5);
+    s.a=3;s.nz(s.a);r.charge(2);r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.rts();
+    // _cx = _al * _bl by 16-bit shift-and-add over X:A.
+    r.push_word(0xFDE3);r.charge(7);
+    s.a=r.zp(0xF8);s.nz(s.a);r.charge(4);s.x=r.zp(0xFA);s.nz(s.x);r.charge(4);
+    r.zp(0xFC,s.a);r.charge(4);s.a=0;r.charge(2);s.y=8;s.nz(s.y);r.charge(2);
+    const auto multiplicand=r.zp(0xFC);
+    do {
+        r.asl_a();r.sax();r.rol_a();r.sax();
+        if(!(s.p&C)) r.branch(true);
+        else {
+            r.branch(false);r.flag(C,false);r.charge(2);r.adc(multiplicand);r.charge(4);
+            if(!(s.p&C)) r.branch(true);
+            else {r.branch(false);++s.x;s.nz(s.x);r.charge(2);}
+        }
+        --s.y;s.nz(s.y);r.charge(2);r.branch(s.y!=0);
+    } while(s.y);
+    r.zp(0xFD,s.x);r.charge(4);r.zp(0xFC,s.a);r.charge(4);r.rts();
+    // Restore the caller's MPR6, preserving A and the result flags.
+    r.branch(true);r.php();r.push(s.a);r.charge(3);s.a=r.read(0x22BB);s.nz(s.a);r.charge(5);
+    r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.plp();r.rts();
+}
+
+bool comparable(const FirmwareAccess& access) {
+    return access.write || access.fixed_vdc || (access.physical>>13)==0xFF; // RAM/ROM reads have no effect
+}
+std::vector<FirmwareAccess> effects(const std::vector<FirmwareAccess>& accesses) {
+    std::vector<FirmwareAccess> out;
+    for(const auto& access:accesses) if(comparable(access)) {auto copy=access;copy.ticks=0;out.push_back(copy);}
+    return out;
+}
+void cpu_json(std::ostringstream& json,const Cpu& s,const Cpu& entry) {
+    json<<"{\"pc\":"<<s.pc<<",\"a\":"<<unsigned(s.a)<<",\"x\":"<<unsigned(s.x)<<",\"y\":"<<unsigned(s.y)
+        <<",\"sp\":"<<unsigned(s.sp)<<",\"p\":"<<unsigned(s.p)<<",\"mpr\":[";
+    for(unsigned i=0;i<8;++i)json<<(i?",":"")<<unsigned(s.mpr[i]);
+    json<<"],\"mpr_latch\":"<<unsigned(s.mpr_latch)<<",\"clock_divisor\":"<<s.clock_divisor
+        <<",\"cycles\":"<<s.cycles-entry.cycles<<",\"ticks\":"<<s.ticks-entry.ticks<<'}';
+}
+void accesses_json(std::ostringstream& json,const std::vector<FirmwareAccess>& accesses,const Cpu& entry) {
+    json<<'[';
+    const auto count=std::min<std::size_t>(accesses.size(),64);
+    for(std::size_t i=0;i<count;++i) {
+        const auto& a=accesses[i];
+        json<<(i?",":"")<<"{\"tick\":"<<(a.ticks>=entry.ticks ? a.ticks-entry.ticks:0)<<",\"write\":"<<(a.write?"true":"false")
+            <<",\"space\":\""<<(a.fixed_vdc?"fixed_vdc":"mapped")<<"\",\"logical\":"<<a.logical
+            <<",\"physical\":"<<a.physical<<",\"value\":"<<unsigned(a.value)<<'}';
+    }
+    json<<']';
+}
+std::string difference(const FirmwareComparison& c) {
+    const auto& a=c.real;const auto& b=c.replaced;
+    const auto field=[](const char* name,unsigned real,unsigned replaced) {
+        std::ostringstream text;text<<name<<" real "<<real<<" replaced "<<replaced;return text.str();
+    };
+    if(a.pc!=b.pc)return field("pc",a.pc,b.pc);
+    if(a.a!=b.a)return field("a",a.a,b.a);
+    if(a.x!=b.x)return field("x",a.x,b.x);
+    if(a.y!=b.y)return field("y",a.y,b.y);
+    if(a.sp!=b.sp)return field("sp",a.sp,b.sp);
+    if(a.p!=b.p)return field("p",a.p,b.p);
+    for(unsigned i=0;i<8;++i)if(a.mpr[i]!=b.mpr[i])return field(("mpr"+std::to_string(i)).c_str(),a.mpr[i],b.mpr[i]);
+    if(a.mpr_latch!=b.mpr_latch)return field("mpr_latch",a.mpr_latch,b.mpr_latch);
+    if(a.clock_divisor!=b.clock_divisor)return field("clock_divisor",a.clock_divisor,b.clock_divisor);
+    const auto real_cycles=a.cycles-c.entry.cycles,replaced_cycles=b.cycles-c.entry.cycles;
+    if(real_cycles!=replaced_cycles)return field("cycles",unsigned(real_cycles),unsigned(replaced_cycles));
+    if(a.ticks-c.entry.ticks!=b.ticks-c.entry.ticks)
+        return field("ticks",unsigned(a.ticks-c.entry.ticks),unsigned(b.ticks-c.entry.ticks));
+    const auto real=effects(c.real_accesses),replaced=effects(c.replaced_accesses);
+    for(std::size_t i=0;i<std::min(real.size(),replaced.size());++i)
+        if(!(real[i]==replaced[i])) {
+            std::ostringstream text;
+            text<<"access "<<i<<" real "<<(real[i].write?"write":"read")<<" $"<<std::hex<<real[i].physical<<"="<<unsigned(real[i].value)
+                <<" replaced "<<(replaced[i].write?"write":"read")<<" $"<<replaced[i].physical<<"="<<unsigned(replaced[i].value);
+            return text.str();
+        }
+    if(real.size()!=replaced.size())return field("effect count",unsigned(real.size()),unsigned(replaced.size()));
+    return {};
+}
+} // namespace
+
+const FirmwareServiceInfo& firmware_service_info(FirmwareService service) {
+    const auto index=static_cast<unsigned>(service);
+    if(index>=firmware_service_count)throw Fault("unknown firmware service");
+    return table[index];
+}
+std::optional<FirmwareService> firmware_service_named(std::string_view name) {
+    for(unsigned i=0;i<firmware_service_count;++i)if(name==table[i].name)return static_cast<FirmwareService>(i);
+    return std::nullopt;
+}
+bool FirmwareServices::any() const {return std::any_of(enabled_.begin(),enabled_.end(),[](bool on){return on;});}
+std::optional<FirmwareService> FirmwareServices::entered(const Cpu& s) const {
+    if(s.mpr[7]!=0 || (s.pc>>8)!=0xE0)return std::nullopt;
+    for(unsigned i=0;i<firmware_service_count;++i)
+        if(enabled_[i] && table[i].entry==s.pc)return static_cast<FirmwareService>(i);
+    return std::nullopt;
+}
+void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
+    if(!enabled(service))throw Fault("firmware service is not enabled");
+    if(s.pc!=firmware_service_info(service).entry || s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
+    require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u);
+    bus.begin_instruction(s);
+    Routine routine{bus,s};
+    switch(service) {
+    case FirmwareService::ex_getver: getver(routine);break;
+    case FirmwareService::ex_setvec: setvec(routine);break;
+    case FirmwareService::ex_bgoff: case FirmwareService::ex_spron:
+    case FirmwareService::ex_dspon: case FirmwareService::ex_dspoff: display(routine,service);break;
+    case FirmwareService::ex_binbcd: binbcd(routine);break;
+    case FirmwareService::ma_mul8u: mul8u(routine);break;
+    }
+    s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
+    ++calls_[index(service)];
+    bus.retire_service(s,routine.cycles);
+}
+std::string FirmwareServices::status_json() const {
+    std::ostringstream json;json<<"{\"card\":\"super-3.0\",\"services\":{";
+    bool first=true;
+    for(unsigned i=0;i<firmware_service_count;++i) if(enabled_[i]) {
+        json<<(first?"":",")<<'"'<<table[i].name<<"\":"<<calls_[i];first=false;
+    }
+    json<<"}}";return json.str();
+}
+
+FirmwareVerifier::~FirmwareVerifier() {if(active_)detach_firmware_log();}
+void FirmwareVerifier::begin(Bus& bus,Cpu& s) {
+    if(active_)return; // A nested call runs inside the outer routine's real path.
+    const auto service=services_.entered(s);
+    if(!service)return;
+    Active state;
+    state.comparison.service=*service;state.comparison.entry=s;state.comparison.sequence=++sequence_;
+    state.start=encode_checkpoint(bus,s);
+    const auto low=bus.read(s,static_cast<std::uint16_t>(0x2100|static_cast<std::uint8_t>(s.sp+1)));
+    const auto high=bus.read(s,static_cast<std::uint16_t>(0x2100|static_cast<std::uint8_t>(s.sp+2)));
+    state.return_pc=static_cast<std::uint16_t>((low|(unsigned(high)<<8))+1);
+    state.return_sp=static_cast<std::uint8_t>(s.sp+2);state.irq_entries=s.irq_entries;
+    active_=std::move(state);
+    attach_firmware_log(bus,s,&active_->comparison.real_accesses);
+}
+std::optional<FirmwareComparison> FirmwareVerifier::after(Bus& bus,Cpu& s) {
+    if(!active_)return std::nullopt;
+    auto& state=*active_;auto& c=state.comparison;
+    ++c.real_steps;
+    const bool returned=s.pc==state.return_pc && s.sp==state.return_sp && s.mpr[7]==c.entry.mpr[7];
+    if(!returned && c.real_steps<max_steps_)return std::nullopt;
+    detach_firmware_log();
+    c.real=s;
+    const auto index=static_cast<unsigned>(c.service);
+    if(!returned) c.result="unreturned";
+    else if(s.irq_entries!=state.irq_entries) c.result="interrupted";
+    else {
+        const auto real_end=encode_checkpoint(bus,s);
+        restore_checkpoint(bus,s,state.start);
+        attach_firmware_log(bus,s,&c.replaced_accesses);
+        try {services_.replace(c.service,bus,s);}
+        catch(...) {detach_firmware_log();restore_checkpoint(bus,s,real_end);active_.reset();throw;}
+        detach_firmware_log();
+        c.replaced=s;
+        restore_checkpoint(bus,s,real_end);
+        c.difference=difference(c);
+        c.result=c.difference.empty() ? "matched":"mismatched";
+    }
+    const unsigned slot=c.result=="matched" ? 0:c.result=="mismatched" ? 1:c.result=="interrupted" ? 2:3;
+    ++outcomes_[index][slot];
+    auto out=std::move(c);active_.reset();
+    return out;
+}
+std::string FirmwareVerifier::status_json() const {
+    std::ostringstream json;json<<"{\"mode\":\"verify\",\"services\":{";
+    bool first=true;
+    for(unsigned i=0;i<firmware_service_count;++i) if(services_.enabled(static_cast<FirmwareService>(i))) {
+        const auto& o=outcomes_[i];
+        json<<(first?"":",")<<'"'<<table[i].name<<"\":{\"matched\":"<<o[0]<<",\"mismatched\":"<<o[1]
+            <<",\"interrupted\":"<<o[2]<<",\"unreturned\":"<<o[3]<<'}';
+        first=false;
+    }
+    json<<"},\"open_call\":"<<(active_?"true":"false")<<'}';return json.str();
+}
+std::string firmware_comparison_json(const FirmwareComparison& c) {
+    std::ostringstream json;
+    json<<"{\"sequence\":"<<c.sequence<<",\"service\":\""<<firmware_service_info(c.service).name<<"\",\"result\":\""<<c.result
+        <<"\",\"entry_ticks\":"<<c.entry.ticks<<",\"real_steps\":"<<c.real_steps<<",\"entry\":";
+    cpu_json(json,c.entry,c.entry);json<<",\"real\":";cpu_json(json,c.real,c.entry);
+    if(c.result=="matched"||c.result=="mismatched") {json<<",\"replaced\":";cpu_json(json,c.replaced,c.entry);}
+    json<<",\"real_effects\":"<<effects(c.real_accesses).size();
+    if(c.result=="mismatched") {
+        json<<",\"difference\":\""<<c.difference<<"\",\"real_accesses\":";accesses_json(json,c.real_accesses,c.entry);
+        json<<",\"replaced_accesses\":";accesses_json(json,c.replaced_accesses,c.entry);
+    }
+    json<<'}';return json.str();
+}
+}

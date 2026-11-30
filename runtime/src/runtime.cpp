@@ -1,4 +1,5 @@
 #include "pce/runtime.hpp"
+#include "pce/firmware_services.hpp"
 #include "pce/bus_trace.hpp"
 #include "pce/disc_origin.hpp"
 #include <algorithm>
@@ -744,6 +745,11 @@ Exit step(Bus& bus, Cpu& s, std::uint64_t deadline, ExecutionPolicy policy) {
     detail::DiscOriginScope origin_scope(bus,s);
     detail::BusTraceScope trace(bus,s);
     const auto result=[&]() {
+    if(bus.firmware) if(const auto service=bus.firmware->entered(s)) {
+        if(s.ticks>=deadline) return Exit::budget;
+        bus.firmware->replace(*service,bus,s);
+        return Exit::executed;
+    }
     switch(policy) {
     case ExecutionPolicy::interpreter_only: return interpret_step(bus,s,deadline);
     case ExecutionPolicy::native_only: case ExecutionPolicy::hybrid: break;

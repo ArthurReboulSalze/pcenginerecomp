@@ -1,5 +1,32 @@
 # Current status — 29 November 2026
 
+## Opt-in System Card routine replacement, milestone 1
+
+Packages can declare `[firmware_services]` to replace individual Super System
+Card jump-table routines with runtime implementations, and `--firmware-verify`
+compares each call against the real firmware instead
+([FIRMWARE_SERVICES.md](FIRMWARE_SERVICES.md), issue #89). Milestone 1 covers
+eight CPU/RAM-only routines Ys III calls (`ex_getver`, `ex_setvec`, the four
+display-flag routines, `ex_binbcd`, `ma_mul8u`). A replaced call is a service
+retirement, not a native or interpreted step. The BIOS file is still required;
+CD/ADPCM/BRAM/PSG/VDC routines, interrupt handlers and IPL boot are later
+milestones. Public evidence is the authored native suite
+(`pce-firmware-service-tests`: hand-derived results, flags, stack bytes and
+cycles, and the comparator on authored matching, wrong and non-returning
+routines) plus descriptor admission tests.
+
+Private evidence against the real USA Super System Card 3.0: an authored payload
+driver called every service through its jump-table entry under
+`--firmware-verify`, covering `ex_binbcd` for all 256 inputs, `ma_mul8u` for all
+256 multiplicands against 13 edge-case multipliers, all seven `ex_setvec` slots,
+and the display and version routines. All **3,596 calls matched**: registers,
+flags, MPRs, latch, retired cycles (data-dependent, 273-337 for `ma_mul8u`)
+and every write, including stack bytes. Re-running the same driver with the
+services replacing the routines ends in the identical final host state (PC,
+registers, flags, cycles, ticks); only the step counters drop, from 2,556,450 to
+2,247,021 interpreted instructions over the 3,596 replaced calls. Game routes
+(Ys III) are the next verification scope.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

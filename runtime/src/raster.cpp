@@ -223,6 +223,11 @@ void Bus::retire(Cpu& cpu,unsigned cycles,bool native) {
     if(recorder_profile==RecorderProfile::pcehawk_2_3_1)recorder_poll(*this,cpu);
     service_interrupt(cpu);
 }
+void Bus::retire_service(Cpu& cpu,unsigned cycles) {
+    if(recorder_profile!=RecorderProfile::hardware)throw Fault("firmware services require the hardware recorder profile");
+    cpu.cycles+=cycles;cpu.ticks+=static_cast<std::uint64_t>(cycles)*cpu.clock_divisor;
+    sync(cpu);service_interrupt(cpu);
+}
 void Bus::retire_speed(Cpu& cpu,unsigned divisor,bool native) {
     cpu.retire_speed(divisor,native);sync(cpu);
     if(recorder_profile==RecorderProfile::pcehawk_2_3_1)recorder_poll(*this,cpu);

@@ -1,4 +1,5 @@
 #include "pce/bus_trace.hpp"
+#include "pce/firmware_services.hpp"
 #include "sector_internal.hpp"
 #include <cstdio>
 #include <sstream>
@@ -6,6 +7,10 @@
 namespace pce {
 namespace {
 thread_local BusTrace* attached=nullptr;
+thread_local std::vector<FirmwareAccess>* firmware_log=nullptr;
+thread_local const Bus* firmware_bus=nullptr;
+thread_local const Cpu* firmware_cpu=nullptr;
+thread_local unsigned firmware_fetch_depth=0;
 // Encoded HuC6280 sizes, including unread BRK signature and block operands.
 constexpr std::array<unsigned,256> sizes{
     2,2,1,2,2,2,2,2,1,2,1,1,3,3,3,3,
@@ -185,6 +190,13 @@ void BusTrace::write(const std::filesystem::path& path,const BusTraceMetadata& m
 }
 void observe_bus_access(Bus& bus,const Cpu& cpu,BusTraceDirection direction,BusTraceSpace space,
                         std::optional<std::uint16_t> logical,std::uint32_t physical,std::uint8_t value) {
+    if(firmware_log && firmware_bus==&bus && firmware_cpu==&cpu && !firmware_fetch_depth) {
+        FirmwareAccess access;
+        access.ticks=cpu.ticks;access.write=direction==BusTraceDirection::write;
+        access.fixed_vdc=space==BusTraceSpace::fixed_vdc;access.logical=logical.value_or(0);
+        access.physical=physical;access.value=value;
+        firmware_log->push_back(access);
+    }
     auto* trace=attached;
     if(!trace || trace->bus_!=&bus || trace->cpu_!=&cpu || !trace->active_call_ || trace->fetch_depth_)return;
     if(trace->events_.size()==trace->limits_.max_events) {
@@ -252,7 +264,12 @@ BusTraceFetch::BusTraceFetch(Bus& bus,Cpu& cpu) noexcept {
     if(attached && attached->bus_==&bus && attached->cpu_==&cpu) {
         trace_=attached;++trace_->fetch_depth_;
     }
+    if(firmware_log && firmware_bus==&bus && firmware_cpu==&cpu) {firmware_=true;++firmware_fetch_depth;}
 }
-BusTraceFetch::~BusTraceFetch(){if(trace_)--trace_->fetch_depth_;}
+BusTraceFetch::~BusTraceFetch(){if(trace_)--trace_->fetch_depth_;if(firmware_)--firmware_fetch_depth;}
 }
+void attach_firmware_log(Bus& bus,Cpu& cpu,std::vector<FirmwareAccess>* log) noexcept {
+    firmware_log=log;firmware_bus=&bus;firmware_cpu=&cpu;firmware_fetch_depth=0;
+}
+void detach_firmware_log() noexcept {firmware_log=nullptr;firmware_bus=nullptr;firmware_cpu=nullptr;firmware_fetch_depth=0;}
 }

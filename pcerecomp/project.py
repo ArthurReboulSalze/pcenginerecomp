@@ -23,6 +23,11 @@ MAX_MODULE_MANIFEST_BYTES = 64 * 1024 * 1024
 DISPLAY_SHADERS = ("off", "sharp", "crt", "smooth", "lcd", "mono", "crt-mask")
 SOURCE_DIRS = ("pcerecomp", "runtime", "cmake")
 ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge"}
+# Opt-in System Card routine replacements, in runtime table order
+# (runtime/src/firmware_services.cpp). See docs/FIRMWARE_SERVICES.md.
+FIRMWARE_SERVICES = ("ex_getver", "ex_setvec", "ex_bgoff", "ex_spron", "ex_dspon", "ex_dspoff",
+                     "ex_binbcd", "ma_mul8u")
+FIRMWARE_CARDS = ("super-3.0",)
 
 
 def sha256(path: Path) -> str:
@@ -103,6 +108,25 @@ def _digest(value, name):
 def _choice(value, values, name):
     if value not in values:
         raise ValueError(f"{name} must be one of {values}")
+
+
+def validate_firmware_services(config):
+    """One [firmware_services] contract shared by preparation and admission."""
+    section = _table(config['firmware_services'], {'card', 'services'}, name='firmware_services')
+    _choice(section['card'], FIRMWARE_CARDS, 'firmware_services.card')
+    services = section['services']
+    if (type(services) is not list or not services or any(type(name) is not str for name in services)
+            or len(set(services)) != len(services) or not set(services) <= set(FIRMWARE_SERVICES)):
+        raise ValueError('firmware_services.services requires distinct known service names')
+    # The card is required either way: its reset boot, or the payload sandbox
+    # that maps its ROM banks $00-$1F. Both run every unreplaced routine.
+    boot = config.get('boot')
+    reset = type(boot) is dict and boot.get('mode') == 'system-card-reset' and boot.get('profile') == 'super'
+    if 'bios' not in config or not (reset or ('payload' in config and 'boot' not in config)):
+        raise ValueError('Firmware services model the Super System Card: use its hashed reset boot or a payload sandbox with bios')
+    if config['runtime'].get('recorder_profile', 'hardware') != 'hardware' or 'title_adapter' in config:
+        raise ValueError('Firmware services exclude historical recorder profiles and title adapters')
+    return section
 
 
 def _validate_recorder_runtime(runtime, *, hucard_boot, input_script):
@@ -556,7 +580,8 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
             _epoch=None, _epoch_key=None, _descriptor_store=None) -> dict:
     descriptor = descriptor.resolve()
     config = tomllib.loads(descriptor.read_text(encoding="utf-8"))
-    _table(config, {"schema", "name", "tool", "module", "runtime", "limits"}, ASSETS | {"payload", "boot", "title_adapter"}, "project")
+    _table(config, {"schema", "name", "tool", "module", "runtime", "limits"},
+           ASSETS | {"payload", "boot", "title_adapter", "firmware_services"}, "project")
     if ("boot" in config) == ("payload" in config):
         raise ValueError("Exactly one of payload or reset boot is required")
     reset_boot = "boot" in config
@@ -697,6 +722,8 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
     _validate_recorder_runtime(runtime, hucard_boot=hucard_boot, input_script='input_script' in config)
     if runtime.get('recorder_profile','hardware') != 'hardware' and 'recorder_profile' not in manifest:
         raise ValueError('Historical recorder profile requires a regenerated recorder-capable native module')
+    if 'firmware_services' in config:
+        validate_firmware_services(config)
     if "audio" in runtime:
         _choice(runtime["audio"], ("on", "off"), "audio")
     if {"audio_profile", "audio_rate", "audio_timing"} & runtime.keys():
@@ -1022,6 +1049,8 @@ def checkpoint_context(project: dict, *, reference_enabled=False, title_mode='pr
         recipe['payload'] = {key: value for key, value in config['payload'].items() if key not in {'path', 'sha256'}}
     if reference_enabled:
         recipe['reference_capability'] = 'pce-reference-capability-v1'
+    if 'firmware_services' in config:
+        recipe['firmware_services'] = config['firmware_services']
     adapter = _title_options(project,title_mode,title_settings)
     if adapter is not None:
         recipe['title_adapter'] = adapter
@@ -1040,8 +1069,14 @@ def _checkpoint_name(name):
 def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=False, memory_write=False,
                 code_capture=None, capture_limit=None, capture_profile='legacy', checkpoint_dir=None, checkpoint_load=None,
                 reference_enabled=False, disc_origin=False, bus_trace=None, bus_trace_calls=None, bus_trace_events=None,
-                title_mode='pristine', title_settings=None, title_audit=None, dev_branches=False):
+                title_mode='pristine', title_settings=None, title_audit=None, dev_branches=False,
+                firmware_verify=None):
     config, files = project["config"], project["files"]
+    firmware = config.get('firmware_services')
+    if firmware_verify is not None and firmware is None:
+        raise ValueError('Firmware verification requires a declared [firmware_services] section')
+    if firmware is not None and (bus_trace is not None or disc_origin or dev_branches):
+        raise ValueError('Firmware services exclude bus traces, disc-origin discovery and branch evaluation')
     adapter = _title_options(project,title_mode,title_settings)
     if title_audit is not None and adapter is None:
         raise ValueError('Title audit requires a bound consumer title adapter')
@@ -1115,6 +1150,10 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
             command += ['--title-audit',str(Path(title_audit).resolve())]
     if disc_origin:
         command += ['--disc-origin', 'on']
+    if firmware is not None:
+        command += ['--firmware-services', ','.join(firmware['services'])]
+        if firmware_verify is not None:
+            command += ['--firmware-verify', str(Path(firmware_verify).resolve())]
     _choice(capture_profile, ('legacy', 'extended'), 'capture_profile')
     if code_capture is not None:
         command += ["--code-capture", str(Path(code_capture).resolve())]
@@ -1260,7 +1299,8 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
                    code_capture=None, capture_limit=None, capture_profile='legacy',
                    checkpoint_dir=None, checkpoint_load=None, reference_enabled=False, disc_origin=False,
                    bus_trace=None, bus_trace_calls=None, bus_trace_events=None, presentation=None, checkpoint_continuation=None,
-                   title_mode='pristine', title_settings=None, title_audit=None, dev_branches=False):
+                   title_mode='pristine', title_settings=None, title_audit=None, dev_branches=False,
+                   firmware_verify=None):
     """Validate a built consumer and return argv without executing or reserving output.
 
     Callers own process lifetime, TCP evidence and execution qualification. The
@@ -1273,6 +1313,8 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
             raise ValueError('Title adapters/settings are unsupported by continuation v1')
         if any(type(value) is not bool for value in (start_paused,memory_write,reference_enabled,disc_origin)):
             raise ValueError('Continuation launch controls require booleans')
+        if firmware_verify is not None:
+            raise ValueError('Firmware verification does not support continuation launches')
         if (allow_revision_override or memory_write or checkpoint_dir is not None or checkpoint_load is not None
                 or reference_enabled or disc_origin or bus_trace is not None or bus_trace_calls is not None or bus_trace_events is not None):
             raise ValueError('Continuation receipt owns its checkpoint/reference recipe; memory writes, disc origins and bus tracing are unsupported in v1')
@@ -1291,7 +1333,8 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
     display_args = _presentation_args(built, presentation)
     destinations = {}
     for role, value, label in (('code_capture', code_capture, 'Code capture'),
-                               ('bus_trace', bus_trace, 'Bus trace'),('title_audit',title_audit,'Title audit')):
+                               ('bus_trace', bus_trace, 'Bus trace'),('title_audit',title_audit,'Title audit'),
+                               ('firmware_verify', firmware_verify, 'Firmware verification')):
         if value is None:
             continue
         path = Path(value).resolve()
@@ -1299,14 +1342,15 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
             raise ValueError(label + ' requires a new file in an existing directory')
         destinations[role] = path
     if len(set(destinations.values())) != len(destinations):
-        raise ValueError('Code capture and bus trace require separate paths')
+        raise ValueError('Launch outputs require separate paths')
     command = command_for(checked, binary, dev_port=dev_port, start_paused=start_paused,
         memory_write=memory_write, code_capture=destinations.get('code_capture'), capture_limit=capture_limit,
         capture_profile=capture_profile, checkpoint_dir=checkpoint_dir, checkpoint_load=checkpoint_load,
         reference_enabled=reference_enabled, disc_origin=disc_origin,
         bus_trace=destinations.get('bus_trace'), bus_trace_calls=bus_trace_calls,
         bus_trace_events=bus_trace_events,title_mode=title_mode,title_settings=title_settings,
-        title_audit=destinations.get('title_audit'), dev_branches=dev_branches) + display_args
+        title_audit=destinations.get('title_audit'), dev_branches=dev_branches,
+        firmware_verify=destinations.get('firmware_verify')) + display_args
     # Metadata can change while command derivation performs its own I/O. Re-admit
     # the complete package rather than treating an earlier hash as a live lock.
     after, later, later_binary, later_sha = _verified_package(descriptor, build_dir,

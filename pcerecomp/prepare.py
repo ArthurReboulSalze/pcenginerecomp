@@ -99,7 +99,9 @@ def _recipe(path):
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ValueError('Invalid preparation TOML') from error
     project._table(spec, {'schema', 'format', 'name', 'module', 'runtime', 'limits'},
-                   {'sdk', 'boot', 'payload', 'title_adapter'} | project.ASSETS, name='preparation')
+                   {'sdk', 'boot', 'payload', 'title_adapter', 'firmware_services'} | project.ASSETS, name='preparation')
+    if 'firmware_services' in spec:
+        project.validate_firmware_services(spec)
     if type(spec['schema']) is not int or spec['schema'] != 1 or spec['format'] != FORMAT:
         raise ValueError('Unsupported preparation recipe schema/format')
     if type(spec['name']) is not str or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,63}', spec['name']) is None:
@@ -351,6 +353,8 @@ def prepare_project(spec_path, output):
         config[name] = dict(path=_relative(path, output), sha256=digest)
     config['runtime'] = spec['runtime']
     config['limits'] = spec['limits']
+    if 'firmware_services' in spec:
+        config['firmware_services'] = spec['firmware_services']
     if adapter_graph is not None:
         from .title_adapter import copy_graph
         copied = copy_graph(adapter_graph, output/'title-adapter')

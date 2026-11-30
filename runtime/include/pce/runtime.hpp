@@ -308,7 +308,10 @@ struct Interrupts {
     void advance_to(std::uint64_t ticks);
 };
 
+class FirmwareServices;
 struct Bus {
+    // Host-selected System Card routine replacements; never serialized guest state.
+    FirmwareServices* firmware=nullptr;
     // Selected by the source-bound host recipe. Checkpoint decoding inherits
     // this configuration instead of permitting guest state to select it.
     RecorderProfile recorder_profile=RecorderProfile::hardware;
@@ -417,6 +420,8 @@ struct Bus {
     void write_block(Cpu&, std::uint16_t, std::uint8_t);
     unsigned write_block_timed(Cpu&, std::uint16_t, std::uint8_t, unsigned remaining_base);
     void retire_speed(Cpu& cpu, unsigned divisor, bool native);
+    // One completed firmware-service call: cycles and device time, no instruction step.
+    void retire_service(Cpu& cpu, unsigned cycles);
     void write_vdc(unsigned port, std::uint8_t value); // ST0/ST1/ST2 bypass MPRs.
     unsigned write_vdc(Cpu& cpu,unsigned port,std::uint8_t value); // Remaining ST base cycles.
     void wait_vdc(Cpu& cpu,unsigned port,bool writing);

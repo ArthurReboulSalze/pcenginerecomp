@@ -16,6 +16,7 @@
 #include "pce/checkpoint_archive.hpp"
 #include "pce/branch_search.hpp"
 #include "pce/title_adapter.hpp"
+#include "pce/firmware_services.hpp"
 #include "sector_internal.hpp"
 #include <fstream>
 #include <filesystem>
@@ -146,6 +147,29 @@ public:
     }
     void finish(){auto* file=file_;file_=nullptr;if(file&&std::fclose(file)!=0)throw pce::Fault("title-adapter audit close failed");}
 };
+// Exclusive, bounded JSONL record of call-by-call firmware comparisons.
+class FirmwareVerifyFile {
+    std::FILE* file_=nullptr;
+    std::uint64_t lines_=0;
+public:
+    explicit FirmwareVerifyFile(const char* name) {
+        const auto path=std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(name)));
+#ifdef _WIN32
+        file_=_wfopen(path.c_str(),L"wbx");
+#else
+        file_=std::fopen(path.c_str(),"wbx");
+#endif
+        if(!file_)throw pce::Fault("cannot exclusively create firmware verification log; choose a new output file");
+    }
+    ~FirmwareVerifyFile(){if(file_)std::fclose(file_);}
+    void write(const std::string& line) {
+        if(lines_>=1048576)throw pce::Fault("firmware verification exceeds 1048576 calls; shorten the diagnostic window");
+        if(std::fwrite(line.data(),1,line.size(),file_)!=line.size() || std::fputc('\n',file_)==EOF || std::fflush(file_)!=0)
+            throw pce::Fault("firmware verification log write failed");
+        ++lines_;
+    }
+    void finish(){auto* file=file_;file_=nullptr;if(file&&std::fclose(file)!=0)throw pce::Fault("firmware verification log close failed");}
+};
 int main(int argc, char** argv) {
 #ifdef _WIN32
     // The narrow CRT argv uses the active ANSI code page. The host's path
@@ -206,6 +230,7 @@ int main(int argc, char** argv) {
         std::cerr << "Explicit additive continuation: --checkpoint-continuation REVIEWED_PERMIT --checkpoint-continuation-sha SHA256; startup checkpoint load only. --checkpoint-inspect on exposes host identity at paused startup.\n";
         std::cerr << "Reference execution: [--dev-reference on|off]; enabled paused TCP supports bounded reference_frames before first dispatch, retaining exact enabled checkpoint identity.\n";
         std::cerr << "HuCard boot: pce-headless --hucard-reset base|sf2|populous RAW_ROM MAX_STEPS MAX_TICKS native|hybrid [--rom-header none|copier512] [--rom-encoding linear|bit-reversed] [ordinary non-CD options]\n";
+        std::cerr << "System Card routine replacement: --firmware-services NAME[,NAME...] (Super System Card reset boot, or payload sandbox with --bios) [--firmware-verify NEW_PRIVATE_JSONL] runs the real routine and compares each call instead of replacing it.\n";
         std::cerr << "Software data-access tracing: --bus-trace NEW_PRIVATE_JSONL --bus-trace-calls 1..10000 --bus-trace-events 1..60000 --bus-trace-context SHA256 --bus-trace-source SHA256 --bus-trace-revision GIT40; requires scalar span 1 and regenerated separate-v1 module.\n";
         return 2;
     }
@@ -219,6 +244,8 @@ int main(int argc, char** argv) {
         const char* dev_reference=nullptr;
         const char* dev_branches=nullptr;
         const char* recorder_profile=nullptr;
+        const char* firmware_services_arg=nullptr;
+        const char* firmware_verify_path=nullptr;
         const char* wall_seconds=nullptr;
         const char* code_capture_path=nullptr;
         const char* bus_trace_path=nullptr;
@@ -336,6 +363,8 @@ int main(int argc, char** argv) {
             else if(name=="--dev-reference" && !dev_reference) dev_reference=argv[option+1];
             else if(name=="--dev-branches" && !dev_branches) dev_branches=argv[option+1];
             else if(name=="--recorder-profile" && !recorder_profile) recorder_profile=argv[option+1];
+            else if(name=="--firmware-services" && !firmware_services_arg) firmware_services_arg=argv[option+1];
+            else if(name=="--firmware-verify" && !firmware_verify_path) firmware_verify_path=argv[option+1];
             else if(name=="--code-capture" && !code_capture_path) code_capture_path=argv[option+1];
             else if(name=="--bus-trace" && !bus_trace_path) bus_trace_path=argv[option+1];
             else if(name=="--bus-trace-calls" && !bus_trace_calls) bus_trace_calls=argv[option+1];
@@ -904,6 +933,36 @@ int main(int argc, char** argv) {
                 <<",\"ram_bytes\":"<<(hucard_profile==pce::HuCardProfile::populous ? 32768:0)<<'}';
         };
         bus.set_recorder_profile(legacy_recorder?pce::RecorderProfile::pcehawk_2_3_1:pce::RecorderProfile::hardware);
+        pce::FirmwareServices firmware;
+        if(firmware_services_arg) {
+            std::string_view list(firmware_services_arg);
+            while(!list.empty()) {
+                const auto comma=list.find(',');
+                const auto name=list.substr(0,comma);
+                const auto service=pce::firmware_service_named(name);
+                if(!service || firmware.enabled(*service))
+                    throw pce::Fault("--firmware-services requires distinct known service names");
+                firmware.enable(*service);
+                if(comma==std::string_view::npos)break;
+                list.remove_prefix(comma+1);
+                if(list.empty())throw pce::Fault("--firmware-services requires distinct known service names");
+            }
+            if(!firmware.any())throw pce::Fault("--firmware-services requires at least one service");
+            if(system_card_boot ? system_card!=pce::SystemCardProfile::super:(!bios_path || hucard_boot))
+                throw pce::Fault("firmware services model the Super System Card: use its reset boot or a payload sandbox with --bios");
+            if(legacy_recorder || title_adapter_enabled || bus_trace_path || disc_origin_enabled || branches_enabled)
+                throw pce::Fault("firmware services exclude historical recorder profiles, title adapters, bus traces, disc-origin discovery and branch evaluation");
+        }
+        if(firmware_verify_path && !firmware.any())throw pce::Fault("--firmware-verify requires --firmware-services");
+        std::unique_ptr<FirmwareVerifyFile> firmware_log;
+        std::unique_ptr<pce::FirmwareVerifier> firmware_verifier;
+        if(firmware_verify_path) {
+            firmware_log=std::make_unique<FirmwareVerifyFile>(firmware_verify_path);
+            firmware_verifier=std::make_unique<pce::FirmwareVerifier>(firmware);
+        } else if(firmware.any()) bus.firmware=&firmware;
+        const auto firmware_status_json=[&] {
+            return firmware_verifier ? firmware_verifier->status_json():firmware.status_json();
+        };
         const auto write_vdc_access_status=[&](std::ostream& json) {
             json<<"\"vdc_access\":{\"profile\":\""<<(bus.vdc.queued_cpu_accesses ? "queued":"immediate")
                 <<"\",\"pending_read\":"<<(bus.vdc.pending_vram_read ? "true":"false")
@@ -1684,6 +1743,7 @@ int main(int argc, char** argv) {
                     std::ostringstream json;
                     json<<'{';
                     if(title_adapter.compiled())json<<"\"title_adapter\":"<<title_adapter.status_json()<<',';
+                    if(firmware.any())json<<"\"firmware_services\":"<<firmware_status_json()<<',';
                     if(reference_enabled)json<<"\"execution_policy\":"<<execution_policy_json()<<',';
                     if(checkpoint_inspect)json<<"\"checkpoint_identity\":\""<<checkpoint_identity<<"\",";
                     if(checkpoint_directory)json<<"\"checkpoint\":"<<checkpoint_window_json()<<',';
@@ -1883,7 +1943,7 @@ int main(int argc, char** argv) {
             dispatch_started=true;
             for(std::uint64_t i=0; i<max_steps;) {
 #ifdef PCE_NATIVE_SPAN
-                if(native_span_option && !reference_selected && !bus_trace) {
+                if(native_span_option && !reference_selected && !bus_trace && !firmware.any()) {
                     struct BoundaryContext {
                         const decltype(before_instruction)& before;const decltype(after_instruction)& after;
                         const decltype(finish_capture)& finish;pce::NativeSpan* span=nullptr;
@@ -1924,10 +1984,13 @@ int main(int argc, char** argv) {
                             checkpoint_origin_cpu.native_steps,checkpoint_origin_cpu.interpreter_steps};
                         bus_trace->attach(bus,s);bus_trace_attached=true;
                     }
+                    if(firmware_verifier)firmware_verifier->begin(bus,s);
                     try {status=pce::step(bus,s,deadline,reference_selected ? pce::ExecutionPolicy::interpreter_only:
                         (tier=="hybrid" ? pce::ExecutionPolicy::hybrid:pce::ExecutionPolicy::native_only));}
                     catch(...) {aggregate();finish_capture();throw;}
                     aggregate();
+                    if(firmware_verifier && status==pce::Exit::executed)
+                        if(auto comparison=firmware_verifier->after(bus,s))firmware_log->write(pce::firmware_comparison_json(*comparison));
                     after_instruction();++i;
                 }
                 if(status!=pce::Exit::executed) break;
@@ -1959,6 +2022,7 @@ int main(int argc, char** argv) {
         if(code_capture) code_capture->finish();
         drain_audio();
         if(wave)wave->finish();
+        if(firmware_log)firmware_log->finish();
         if(title_audit) {
             title_audit->write(std::string("{\"end\":true,\"complete\":")+(diagnostic.empty()?"true":"false")+
                 ",\"adapter\":"+title_adapter.status_json()+"}");
@@ -1978,6 +2042,7 @@ int main(int argc, char** argv) {
             "IPL-entry CPU/device sandbox; not authentic reset or game certification") << "\",";
         if(checkpoint_directory)report<<"\"checkpoint\":"<<checkpoint_window_json()<<',';
         if(title_adapter.compiled())report<<"\"title_adapter\":"<<title_adapter.status_json()<<',';
+        if(firmware.any())report<<"\"firmware_services\":"<<firmware_status_json()<<',';
         if(reference_enabled)report<<"\"execution_policy\":"<<execution_policy_json()<<',';
         if(reset_boot)report<<"\"boot\":"<<boot_json()<<',';
         if(hucard_boot && hucard_profile!=pce::HuCardProfile::base) {write_cartridge_status(report);report<<',';}

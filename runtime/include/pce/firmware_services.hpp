@@ -1,0 +1,99 @@
+#pragma once
+#include "pce/runtime.hpp"
+#include <array>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pce {
+// Opt-in System Card routine replacements. Each service reproduces the
+// observable effect of one jump-table entry of the Super System Card 3.0 as the
+// guest sees it: registers, flags, MPRs and the MPR latch, every bus write in
+// order (stack bytes included), and the cycles the routine retires.
+//
+// A service is selected only at logical PC $E000-$E0FF with MPR7 = $00. Its
+// entry requires MPR0 = $FF and MPR1 = $F8, the System Card's own zero-page and
+// stack mapping; any other entry state stops with a Fault instead of guessing.
+// Unlisted entry points are never intercepted. Services are host-selected
+// package configuration, like the execution policy; they are not guest state.
+enum class FirmwareService : std::uint8_t {
+    ex_getver, ex_setvec, ex_bgoff, ex_spron, ex_dspon, ex_dspoff, ex_binbcd, ma_mul8u,
+};
+inline constexpr unsigned firmware_service_count=8;
+struct FirmwareServiceInfo { const char* name; std::uint16_t entry; };
+const FirmwareServiceInfo& firmware_service_info(FirmwareService);
+std::optional<FirmwareService> firmware_service_named(std::string_view);
+
+// One software data access while a log is attached (opcode fetches excluded).
+struct FirmwareAccess {
+    std::uint64_t ticks=0;
+    bool write=false, fixed_vdc=false;
+    std::uint16_t logical=0;
+    std::uint32_t physical=0;
+    std::uint8_t value=0;
+    bool operator==(const FirmwareAccess&) const=default;
+};
+// One active log per execution thread; host peeks are never recorded.
+void attach_firmware_log(Bus&,Cpu&,std::vector<FirmwareAccess>*) noexcept;
+void detach_firmware_log() noexcept;
+
+class FirmwareServices {
+public:
+    void enable(FirmwareService service) {enabled_[index(service)]=true;}
+    bool enabled(FirmwareService service) const {return enabled_[index(service)];}
+    bool any() const;
+    // The enabled service whose jump-table entry this CPU state is at.
+    std::optional<FirmwareService> entered(const Cpu&) const;
+    // Perform one call in place of the real routine, ending at its caller.
+    // The routine is one service retirement: no native or interpreted step.
+    void replace(FirmwareService,Bus&,Cpu&);
+    std::uint64_t calls(FirmwareService service) const {return calls_[index(service)];}
+    std::string status_json() const;
+private:
+    static unsigned index(FirmwareService service) {return static_cast<unsigned>(service);}
+    std::array<bool,firmware_service_count> enabled_{};
+    std::array<std::uint64_t,firmware_service_count> calls_{};
+};
+
+// Call-by-call comparison against the real System Card. begin() is called at an
+// instruction boundary before the step, after() after it. Between them the real
+// routine runs through the ordinary host loop, so every host boundary hook still
+// fires. When the routine returns to its caller, after() rewinds to the entry,
+// runs the replacement, compares, and restores the real end state, so the run
+// always continues on what the real firmware did.
+struct FirmwareComparison {
+    FirmwareService service{};
+    std::string result; // matched, mismatched, interrupted, unreturned
+    std::string difference;
+    Cpu entry, real, replaced;
+    std::vector<FirmwareAccess> real_accesses, replaced_accesses;
+    std::uint64_t real_steps=0, sequence=0;
+};
+class FirmwareVerifier {
+public:
+    explicit FirmwareVerifier(FirmwareServices& services,std::uint64_t max_steps=200000)
+        : services_(services),max_steps_(max_steps) {}
+    ~FirmwareVerifier();
+    FirmwareVerifier(const FirmwareVerifier&)=delete;
+    FirmwareVerifier& operator=(const FirmwareVerifier&)=delete;
+    void begin(Bus&,Cpu&);
+    std::optional<FirmwareComparison> after(Bus&,Cpu&);
+    bool active() const {return active_.has_value();}
+    std::string status_json() const;
+private:
+    struct Active {
+        FirmwareComparison comparison;
+        std::vector<std::uint8_t> start;
+        std::uint16_t return_pc=0;
+        std::uint8_t return_sp=0;
+        std::uint64_t irq_entries=0;
+    };
+    FirmwareServices& services_;
+    std::uint64_t max_steps_=0, sequence_=0;
+    std::optional<Active> active_;
+    std::array<std::array<std::uint64_t,4>,firmware_service_count> outcomes_{};
+};
+std::string firmware_comparison_json(const FirmwareComparison&);
+}

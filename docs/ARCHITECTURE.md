@@ -1074,8 +1074,10 @@ BIOS initialization are not reconstructed. See [FIRMWARE.md](FIRMWARE.md).
 
 System Card ROM loading, Standard/Super memory profiles and explicit
 reset-vector firmware execution are implemented. Additional revisions,
-electrical reset details and warm reset remain unqualified. A later optional HLE service layer needs documented
-flags, stack, timing, memory writes and error behavior. An experimental open
+electrical reset details and warm reset remain unqualified. The opt-in [System Card routine replacement](FIRMWARE_SERVICES.md)
+documents flags, stack, timing, memory writes and error behavior per routine and
+verifies each call against the real firmware; its first milestone still requires
+the BIOS file. An experimental open
 replacement project is listed in the research register; it is not bundled
 or assumed to provide compatible firmware services.
 

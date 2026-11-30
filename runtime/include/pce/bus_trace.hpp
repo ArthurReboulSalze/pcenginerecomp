@@ -115,6 +115,7 @@ public:
     ~BusTraceFetch();
 private:
     BusTrace* trace_=nullptr;
+    bool firmware_=false;
 };
 }
 }

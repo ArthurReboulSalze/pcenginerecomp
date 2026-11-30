@@ -1,0 +1,133 @@
+# System Card routine replacement
+
+A finished CD port should eventually run from the player's own disc without a
+System Card BIOS file. The BIOS stays a developer input for building and for
+verification. This document covers the first milestone of that work: an
+opt-in replacement of individual jump-table routines, each one checked call by
+call against the real firmware.
+
+Replacement is off by default. Nothing here changes a package that does not
+declare it, and nothing here supplies a service the package did not list.
+
+## Declaring services
+
+```toml
+[boot]
+mode = "system-card-reset"
+profile = "super"
+
+[firmware_services]
+card = "super-3.0"
+services = ["ex_dspon", "ma_mul8u"]
+```
+
+The section requires the hashed Super System Card: either its reset boot, or a
+payload sandbox with `[bios]`, which maps the card's ROM banks `$00-$1F` (enough
+for the milestone-1 routines, which use no Super System Card RAM). It also
+requires the hardware recorder profile and excludes title adapters. Preparation recipes accept the
+same section and copy it into the consumer. The declared section is part of the
+checkpoint context, so a checkpoint made with services is not silently resumed
+without them.
+
+The host receives `--firmware-services NAME[,NAME...]`. A call is replaced only
+at logical PC `$E000-$E0FF` with MPR7 = `$00`, at the entry of a listed service.
+Every other jump-table entry, and every BIOS address that is not an entry, keeps
+running the real firmware. The entry must have MPR0 = `$FF` and MPR1 = `$F8`
+(the System Card's own zero-page and stack mapping), T clear, and, for the
+arithmetic routines, D clear. Anything else stops with an explicit fault.
+
+## What a replacement reproduces
+
+A replacement reproduces the routine's whole observable effect, in the
+interpreter's own instruction semantics:
+
+- A, X, Y, SP, P, all eight MPRs and the TAM/TMA latch;
+- every bus write in order, including the bytes a routine leaves on the stack
+  below SP and its zero-page scratch;
+- the cycles the routine retires, charged once when it returns.
+
+A replaced call is one *service retirement*. It advances `cycles` and `ticks`
+and the devices, then samples interrupts, but it is not a native or interpreted
+instruction step: `native_steps` and `interpreter_steps` do not move, and code
+captures do not count it. The final report and the TCP `status` reply carry
+`firmware_services` with the number of calls of each service.
+
+Two differences from the real routine are deliberate and visible to
+verification. Device time advances once at the end of the call rather than per
+instruction, and an interrupt that would have been taken inside the routine is
+taken at its return address instead. The milestone-1 routines touch only CPU
+state and work RAM, so neither difference changes their effect.
+
+## Milestone 1 services
+
+| Entry | Name | Effect |
+| --- | --- | --- |
+| `$E05A` | `ex_getver` | X, Y = the card's version bytes |
+| `$E05D` | `ex_setvec` | A = 0-5: vector A at `$2200+2A`; A = 6: reset hook `$2284` |
+| `$E08D` | `ex_bgoff` | Clears bit 7 of the CR shadow `$20F3` |
+| `$E090` | `ex_spron` | Sets bit 6 of `$20F3` |
+| `$E096` | `ex_dspon` | Sets bits 6 and 7 of `$20F3` |
+| `$E099` | `ex_dspoff` | Clears bits 6 and 7 of `$20F3` |
+| `$E0B4` | `ex_binbcd` | A (0-99) to BCD; 100 or more sets C and leaves A |
+| `$E0BD` | `ma_mul8u` | `_cx = _al * _bl`, through the card's banked arithmetic |
+
+These are the simple routines Ys III calls. CD, ADPCM, BRAM, PSG, VDC/VCE and
+joypad routines, the interrupt handlers and a boot that starts at the disc's
+IPL are later milestones, and a package without a BIOS file is not supported
+yet: `[firmware_services]` still requires the hashed BIOS.
+
+## Verifying against the real firmware
+
+`prepare_launch(..., firmware_verify=NEW_JSONL)` adds `--firmware-verify`. The
+services are then not used to run the game. At each call of a listed service
+the host:
+
+1. records the machine state at the entry;
+2. lets the real routine run through the ordinary host loop until it returns
+   to its caller, with every input-script, frame and capture hook still firing,
+   while logging each software data access;
+3. rewinds to the entry, runs the replacement with the same logging, and
+   compares;
+4. restores the real end state, so the run always continues on what the real
+   firmware did.
+
+The comparison covers every register, flag, MPR and the latch, retired cycles
+and ticks, and the ordered list of writes plus I/O-bank and VDC-port reads.
+Work-RAM and ROM reads have no effect and are not compared. Each call is one
+JSONL record with `result`:
+
+| Result | Meaning |
+| --- | --- |
+| `matched` | Identical effect |
+| `mismatched` | The first differing field in `difference`, with both access lists |
+| `interrupted` | The real routine took an interrupt; not comparable, not counted as verified |
+| `unreturned` | No return within the step bound |
+
+The final report's `firmware_services` carries the per-service counts. A
+consumer qualifies its service set on its own routes: a service is verified for
+a route when every call is `matched` or `interrupted`, with at least one
+`matched`. Verification is a diagnostic run. It excludes bus traces,
+disc-origin discovery and branch evaluation, and its log holds at most
+1,048,576 calls.
+
+## Sources and limits
+
+The routine contracts follow the System Card jump-table documentation collected
+by the HuC/HuCC project ([pce-devel/huc](https://github.com/pce-devel/huc)) and
+the [System Card offset table](https://stum.de/2025/pcenginebiosoffsets/). The
+call-by-call method follows [YsRecomp](https://github.com/Fabiano-Gelain/YsRecomp)
+and its [PCERecomp](https://github.com/Fabiano-Gelain/PCERecomp) library (MIT),
+which verify their 43 routines against the real BIOS in recorded sessions; no
+code is copied from either. Exact flags, stack bytes and cycle counts come
+from the real Super System Card 3.0 as measured by this verification, not from
+a description.
+
+A private run against the real USA Super System Card 3.0 matched all 3,596
+calls of an authored driver that sweeps every `ex_binbcd` input, 3,328
+`ma_mul8u` operand pairs, every `ex_setvec` slot and the display and version
+routines; see [STATUS.md](STATUS.md).
+
+Public tests use hand-derived expected values and short authored stand-in
+routines, never System Card bytes. Agreement on an authored fixture shows the
+comparison works; agreement with the real firmware is private evidence from a
+consumer's own routes.

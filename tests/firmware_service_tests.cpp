@@ -1,0 +1,190 @@
+#include "pce/runtime.hpp"
+#include "pce/checkpoint.hpp"
+#include "pce/firmware_services.hpp"
+#include <iostream>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+#include <vector>
+
+// Expected values are derived by hand from the documented routine contracts and
+// the HuC6280 instruction cycle table, not from this runtime's replacements.
+// Comparator fixtures are short authored routines, not System Card excerpts.
+namespace {
+unsigned checks=0;
+void require(bool ok,const char* why) {++checks;if(!ok)throw std::runtime_error(why);}
+template<class F> void refused(F action,const char* why) {
+    bool failed=false;try {action();}catch(const pce::Fault&){failed=true;}require(failed,why);
+}
+constexpr auto forever=std::numeric_limits<std::uint64_t>::max();
+std::unique_ptr<pce::Bus> machine() {
+    auto bus=std::make_unique<pce::Bus>();
+    bus->kind[0]=pce::BankKind::rom;bus->kind[3]=pce::BankKind::rom;bus->kind[0xF8]=pce::BankKind::ram;
+    const std::uint8_t version[]={0x12,0x34}; // Authored card version bytes at $FEDB.
+    bus->load(0x1EDB,version,2);
+    return bus;
+}
+// A caller's JSR at $4000 pushed $4002; the service must resume at $4003.
+pce::Cpu called(std::uint16_t entry) {
+    pce::Cpu s;s.mpr={0xFF,0xF8,0,0,0,0,0x07,0};s.pc=entry;s.sp=0xF0;s.p=0;
+    return s;
+}
+void caller(pce::Bus& b,pce::Cpu& s) {
+    (*b.bytes)[0x1F0000+0x100+s.sp]=0x40;(*b.bytes)[0x1F0000+0x100+s.sp-1]=0x02;s.sp-=2;
+}
+std::uint8_t ram(pce::Bus& b,unsigned address) {return (*b.bytes)[0x1F0000+(address&0x1FFF)];}
+pce::FirmwareServices all() {
+    pce::FirmwareServices services;
+    for(unsigned i=0;i<pce::firmware_service_count;++i)services.enable(static_cast<pce::FirmwareService>(i));
+    return services;
+}
+struct Call {pce::Cpu entry,exit;};
+Call run(pce::Bus& b,pce::FirmwareServices& services,pce::Cpu s) {
+    caller(b,s);const auto entry=s;
+    b.firmware=&services;
+    require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"service did not complete");
+    b.firmware=nullptr;
+    require(s.pc==0x4003 && s.sp==entry.sp+2,"service did not return to its caller");
+    require(s.native_steps==0 && s.interpreter_steps==0,"service counted as an instruction step");
+    require(s.ticks==s.cycles*3,"service ticks differ from cycles at fast speed");
+    return {entry,s};
+}
+
+void display() {
+    struct Case {std::uint16_t entry;std::uint8_t before,after;unsigned cycles;};
+    for(const auto& c:{Case{0xE08D,0xC5,0x45,18},Case{0xE090,0x05,0x45,18},Case{0xE096,0x05,0xC5,25},Case{0xE099,0xC5,0x05,25}}) {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        (*b.bytes)[0x1F00F3]=c.before;
+        auto s=called(c.entry);s.p=pce::C|pce::N;s.a=0x5A;
+        const auto r=run(b,services,s);
+        require(ram(b,0x20F3)==c.after,"CR shadow bits differ");
+        require(r.exit.cycles==c.cycles,"display service cycles differ");
+        require(r.exit.p==(pce::C|pce::N) && r.exit.a==0x5A,"display service changed flags or A");
+    }
+}
+void getver() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    const auto r=run(b,services,called(0xE05A));
+    require(r.exit.x==0x12 && r.exit.y==0x34 && r.exit.cycles==21,"version bytes or cycles differ");
+    require(!(r.exit.p&(pce::N|pce::Z)),"version flags differ");
+    require(services.calls(pce::FirmwareService::ex_getver)==1,"call count differs");
+}
+void setvec() {
+    {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        auto s=called(0xE05D);s.a=2;s.x=0x34;s.y=0x12;s.p=pce::C;
+        const auto r=run(b,services,s);
+        require(ram(b,0x2204)==0x34 && ram(b,0x2205)==0x12,"vector 2 differs");
+        require(r.exit.a==2 && r.exit.x==5 && r.exit.y==0x12 && r.exit.p==pce::C,"vector registers or flags differ");
+        require(r.exit.cycles==63,"vector cycles differ");
+        // PHP (B set), then A, Y, X below the caller's return address.
+        require(ram(b,0x2100+r.entry.sp)==(pce::C|pce::B) && ram(b,0x2100+r.entry.sp-1)==2 &&
+                ram(b,0x2100+r.entry.sp-2)==0x12 && ram(b,0x2100+r.entry.sp-3)==0x34,"vector stack bytes differ");
+    }
+    {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        auto s=called(0xE05D);s.a=6;s.x=0x78;s.y=0x56;s.p=0;
+        const auto r=run(b,services,s);
+        require(ram(b,0x2284)==0x78 && ram(b,0x2285)==0x56,"reset hook differs");
+        require(r.exit.a==6 && r.exit.x==0x78 && r.exit.p==0 && r.exit.cycles==38,"reset hook registers or cycles differ");
+    }
+}
+void binbcd() {
+    {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        auto s=called(0xE0B4);s.a=47;s.x=0x80;s.p=pce::V;
+        const auto r=run(b,services,s);
+        require(r.exit.a==0x47 && r.exit.x==0x80 && ram(b,0x20EC)==7,"BCD value or scratch differs");
+        require(r.exit.p==pce::N && r.exit.cycles==87,"BCD flags or cycles differ");
+    }
+    {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        auto s=called(0xE0B4);s.a=150;s.p=0;
+        const auto r=run(b,services,s);
+        require(r.exit.a==150 && r.exit.p==pce::C && r.exit.cycles==17,"out-of-range BCD differs");
+    }
+}
+void mul8u() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    (*b.bytes)[0x1F00F8]=13;(*b.bytes)[0x1F00FA]=17;
+    auto s=called(0xE0BD);s.p=pce::I;s.a=0x99;s.mpr_latch=0x44;
+    const auto r=run(b,services,s);
+    require(ram(b,0x20FC)==221 && ram(b,0x20FD)==0,"product differs");
+    require(r.exit.a==221 && r.exit.x==0 && r.exit.y==0,"product registers differ");
+    require(r.exit.p==(pce::I|pce::Z) && r.exit.cycles==289,"product flags or cycles differ");
+    require(r.exit.mpr[6]==0x07 && r.exit.mpr_latch==0x07 && ram(b,0x22BB)==0x07,"MPR6 save/restore differs");
+}
+void refusals() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    auto s=called(0xE0BD);s.mpr[1]=0xF9;b.firmware=&services;
+    refused([&]{pce::step(b,s,forever,pce::ExecutionPolicy::hybrid);},"wrong zero-page mapping accepted");
+    s=called(0xE0BD);s.p=pce::D;
+    refused([&]{pce::step(b,s,forever,pce::ExecutionPolicy::hybrid);},"decimal mode accepted");
+    pce::FirmwareServices none;
+    require(!none.entered(called(0xE0BD)),"disabled service intercepted");
+    auto other=called(0xE0BD);other.mpr[7]=1;
+    require(!services.entered(other),"service matched another MPR7");
+    require(pce::firmware_service_named("ma_mul8u")==pce::FirmwareService::ma_mul8u && !pce::firmware_service_named("cd_read"),
+            "service names differ");
+    s=called(0xE0BD);
+    require(pce::step(b,s,0,pce::ExecutionPolicy::hybrid)==pce::Exit::budget,"service ran past its deadline");
+    b.firmware=nullptr;
+}
+// Authored stand-ins at $E400: ex_dspon as documented, a wrong ex_bgoff and a
+// routine that never returns, then compared call by call.
+void verifier() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    const std::uint8_t table[]={0x4C,0x00,0xE4, 0x4C,0x10,0xE4, 0x4C,0x20,0xE4};
+    b.load(0x0096,table,3);b.load(0x008D,table+3,3);b.load(0x0090,table+6,3);
+    const std::uint8_t dspon[]={0xE7,0xF3,0xF7,0xF3,0x60};            // SMB6 $F3; SMB7 $F3; RTS
+    const std::uint8_t bgoff[]={0xA5,0xF3,0x29,0x7F,0x85,0xF3,0x60}; // LDA; AND #$7F; STA; RTS
+    const std::uint8_t stuck[]={0x80,0xFE};                          // BRA *
+    b.load(0x0400,dspon,sizeof dspon);b.load(0x0410,bgoff,sizeof bgoff);b.load(0x0420,stuck,sizeof stuck);
+    const auto compare=[&](std::uint16_t entry,std::uint64_t limit) {
+        pce::FirmwareVerifier verify(services,limit);
+        auto s=called(entry);caller(b,s);(*b.bytes)[0x1F00F3]=0x81;
+        const auto before=pce::encode_checkpoint(b,s);
+        for(;;) {
+            verify.begin(b,s);
+            require(verify.active(),"verifier did not open the call");
+            require(pce::step(b,s,forever,pce::ExecutionPolicy::interpreter_only)==pce::Exit::executed,"real routine stopped");
+            if(auto out=verify.after(b,s)) {
+                require(out->sequence==1,"comparison sequence differs");
+                return std::make_pair(*out,std::make_pair(before,s));
+            }
+        }
+    };
+    {
+        const auto [c,state]=compare(0xE096,100);
+        require(c.result=="matched",c.difference.c_str());
+        require(c.real_steps==4 && c.real.pc==0x4003 && ram(b,0x20F3)==0xC1,"real routine did not drive the run");
+        require(state.second.interpreter_steps==4 && services.calls(pce::FirmwareService::ex_dspon)==1,
+                "run did not continue on the real routine");
+        require(pce::firmware_comparison_json(c).find("\"result\":\"matched\"")!=std::string::npos,"comparison JSON differs");
+    }
+    {
+        const auto [c,state]=compare(0xE08D,100);
+        require(c.result=="mismatched" && c.difference=="a real 1 replaced 0","wrong routine not reported");
+        require(ram(b,0x20F3)==0x01,"run did not keep the real routine's effect");
+        require(pce::firmware_comparison_json(c).find("\"replaced_accesses\":[")!=std::string::npos,"mismatch JSON lacks accesses");
+    }
+    {
+        const auto [c,state]=compare(0xE090,10);
+        require(c.result=="unreturned" && c.real_steps==10,"unreturned routine not reported");
+    }
+    pce::FirmwareVerifier idle(services);
+    auto s=called(0xE096);s.mpr[7]=2;idle.begin(b,s);
+    require(!idle.active(),"verifier opened a call at another MPR7");
+}
+}
+
+int main() {
+    try {
+        display();getver();setvec();binbcd();mul8u();refusals();verifier();
+        std::cout<<"firmware service checks: "<<checks<<'\n';
+        return 0;
+    } catch(const std::exception& error) {
+        std::cerr<<"firmware service tests failed: "<<error.what()<<" after "<<checks<<" checks\n";
+        return 1;
+    }
+}

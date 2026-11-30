@@ -124,6 +124,10 @@ def prepare(project, *, generator, desktop, cmake_args, toolchain_root, dependen
         adapter_root = project['files']['title_adapter_source'].parent.resolve()
         adapter_binding = expected_binding(project, Path(build_dir).resolve()/'build')
         compile_roots.append(adapter_root)
+    # Desktop builds compile a declared port renderer; hash its closed directory.
+    renderer = desktop and 'port_renderer' in project.get('config', {})
+    if renderer:
+        compile_roots.append(project['files']['port_renderer_source'].parent.resolve())
     hashed_roots = [bundle, *roots, module_root, *compile_roots]
     outputs = [Path(build_dir).resolve()]
     if cache_root is not None:
@@ -146,6 +150,9 @@ def prepare(project, *, generator, desktop, cmake_args, toolchain_root, dependen
         options=options, target='x86_64-w64-windows-gnu',
         host=dict(system=str(system), machine=platform.machine(), version=platform.version()),
         environment_policy='minimal-windows-toolchain-v1')
+    if renderer:
+        contract['port_renderer'] = dict(inputs={key:value for key,value in project['identities'].items()
+                                                 if key.startswith('port_renderer_')})
     result = dict(contract=contract, environment=environment, tools=tools,
                   roots=hashed_roots, tool_root=project['tool_root'].resolve())
     if adapter_binding is not None:

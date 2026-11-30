@@ -111,6 +111,26 @@ class ProducerInputTests(unittest.TestCase):
             with self.subTest(changed=changed), self.assertRaises(ValueError):
                 self.context(**changed)
 
+    def test_desktop_port_renderer_is_a_hashed_compile_input(self):
+        sdk = self.base/'sdl-sdk';config = sdk/'lib/cmake/SDL3';config.mkdir(parents=True)
+        (config/'SDL3Config.cmake').write_text('authored package identity')
+        args = self.args+['-DSDL3_DIR='+str(config)]
+        renderer = self.base/'port-renderer';renderer.mkdir()
+        (renderer/'render.cpp').write_text('/* authored renderer */');(renderer/'view.hpp').write_text('#pragma once')
+        self.project['config'] = dict(port_renderer=dict(source=dict(path='port-renderer/render.cpp', sha256='e'*64)))
+        self.project['files']['port_renderer_source'] = renderer/'render.cpp'
+        self.project['identities'].update(port_renderer_source='e'*64, port_renderer_header_h000='f'*64)
+        desktop = self.context(desktop=True, cmake_args=args, dependency_roots=[sdk])
+        self.assertIn(renderer.resolve(), desktop['roots'])
+        self.assertEqual(desktop['contract']['port_renderer']['inputs'],
+                         dict(port_renderer_source='e'*64, port_renderer_header_h000='f'*64))
+        from pcerecomp.build_inputs import _audit_paths
+        self.assertEqual(_audit_paths(desktop, self.base/'build')(str(renderer/'render.cpp')), (renderer/'render.cpp').resolve())
+        (renderer/'view.hpp').write_text('#pragma once // edited')  # A header edit is a cache miss.
+        self.assertNotEqual(desktop['contract'], self.context(desktop=True, cmake_args=args, dependency_roots=[sdk])['contract'])
+        headless = self.context()  # Headless builds do not compile the renderer.
+        self.assertNotIn('port_renderer', headless['contract']);self.assertNotIn(renderer.resolve(), headless['roots'])
+
     def test_desktop_requires_hashed_sdk_and_invalidates_on_sdk_change(self):
         sdk = self.base/'sdl-sdk';config = sdk/'lib/cmake/SDL3'
         config.mkdir(parents=True)

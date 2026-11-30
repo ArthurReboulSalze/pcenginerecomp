@@ -70,6 +70,35 @@ tests or qualify partial output. This runner limit is separate from guest-host
 `--wall-seconds` and does not change the test selection.
 The commands above use 3,600 seconds because the full suite includes fresh
 consumer compilations; a complete Windows run can exceed the short default.
+
+### Parallel, fail-fast checks
+
+`--jobs N` runs every Python test module and every native suite as its own job
+on N workers, with the same commands, environments and deadlines as the serial
+run (`--python-timeout` becomes the wall deadline for the whole parallel run).
+The checks that catch one-line structural mistakes run first:
+`test_check_cli`, `test_reviewed_sources`, `test_native_catalog`, `test_cli` and
+`test_abi`. A failure there stops the run within about a minute. Otherwise the
+first failure stops new jobs from starting; `--keep-going` runs everything.
+Test modules that compile consumers (detected from their source) carry their own
+build deadlines, so at most `--heavy-jobs` of them run at once (default: half of
+`--jobs`). Light modules fill the remaining workers. Windows CI uses
+`--heavy-jobs 1` because its MinGW compiles are the slowest.
+
+```sh
+python scripts/check.py --python-timeout 3600 --jobs 12
+python scripts/check.py --python-timeout 3600 --jobs 12 --rerun-failed
+```
+
+Each job's output is in `BUILD/check-logs/NAME.log`, and the summary prints the
+tail of every failed log. `--rerun-failed` runs only the jobs that failed or never
+started in the last parallel run, so a one-line fix is rechecked in seconds,
+not with a full suite. After a fix that could affect other suites, run the full
+check again before merging. Recorded durations (`BUILD/check-durations.json`)
+order later runs longest first. On a 20-core Windows machine the full check
+takes about 6.5 minutes with 12 workers, against about 30 minutes serially; the
+single slowest module, `test_build_recovery_integration`, sets the floor. CI
+runs the parallel mode with 4 workers.
 The retained ABI-12 dispatch-batch expanded-module run passes all 21 enabled suites and 231 Python
 tests, including 18 development-client checks. The desktop suite passes 122
 assertions; the actual-socket TCP suite passes 119. Public-source-only build

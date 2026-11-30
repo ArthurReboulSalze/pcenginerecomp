@@ -24,8 +24,23 @@ flags, MPRs, latch, retired cycles (data-dependent, 273-337 for `ma_mul8u`)
 and every write, including stack bytes. Re-running the same driver with the
 services replacing the routines ends in the identical final host state (PC,
 registers, flags, cycles, ticks); only the step counters drop, from 2,556,450 to
-2,247,021 interpreted instructions over the 3,596 replaced calls. Game routes
-(Ys III) are the next verification scope.
+2,247,021 interpreted instructions over the 3,596 replaced calls.
+
+Ys III's own routes, run by its consumer under `--firmware-verify` with all eight
+services, also show **zero mismatches**:
+
+| Route | Calls | Matched | Interrupted | Native / interpreted |
+| --- | ---: | ---: | ---: | --- |
+| 22,570-frame authentic-reset opening plus loader stage | 3,212 | 3,205 | 7 | 652,222,842 / 0 |
+| 136-selector sweep | 63,690 | 63,339 | 351 | 6,236,141,094 / 0 |
+
+Replace mode on the opening (services replacing the routines) gives
+byte-identical full WRAM and RGB frames at frame 22,570 and at the loader seed,
+with the same per-service call counts. Native steps drop by 231,106, which are
+the replaced firmware instructions. **The guest PCM hash differs while its frame
+count is equal.** That is the documented once-per-call device-time advance
+shifting PSG/ADPCM sample generation. It does not matter for these routines'
+effects, but audio parity becomes a requirement for the CD/ADPCM milestones.
 
 ## Native Ninja Spirit TAS replay under the recorder profile
 

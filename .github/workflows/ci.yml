@@ -50,7 +50,7 @@ jobs:
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
           cmake --build build --parallel
-          python scripts/check.py --build build --python-timeout 7200
+          python scripts/check.py --build build --python-timeout 7200 --jobs 4
       # The toolkit's audited builds refuse ambient compiler environments such as
       # MSVC's INCLUDE/LIB, and the runner's standalone LLVM is too old for its MSVC
       # STL. Use a self-contained LLVM-MinGW toolchain (the supported Windows
@@ -74,7 +74,8 @@ jobs:
           clang++ --version
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
           cmake --build build --parallel
-          python scripts/check.py --build build --python-timeout 7200
+          # MinGW consumer compiles are the slowest; keep one compile-heavy module at a time.
+          python scripts/check.py --build build --python-timeout 7200 --jobs 4 --heavy-jobs 1
       - name: Toolkit doctor
         run: python -m pcerecomp doctor
 

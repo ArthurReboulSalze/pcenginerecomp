@@ -67,6 +67,15 @@ mode 0) and `ex_colorcmd`'s idle, write, read and background-only requests.
 All 16 calls matched (349-436 cycles for `ex_scrmod`, up to 957 for
 `ex_colorcmd`), and replace mode ends in the identical final host state.
 
+Milestone 3 starts with `ma_div16u` and `ex_joysns` (26 services). The private
+driver ran 32 divisions (edge cases, zero divisors, 16 seeded random pairs) and
+767 `ex_joysns` calls on a five-port multitap under a 199-event input script:
+all 799 calls matched. The first run found 6 mismatches, each a scripted press
+due inside a call, which the replacement had applied only after the call. A
+replaced routine now applies scripted input before each instruction it models,
+and the host derives the event in force from the tick, so the verifier's rewind
+restores it. Replace mode ends in the identical final host state.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

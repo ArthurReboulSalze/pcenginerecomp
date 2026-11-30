@@ -309,9 +309,19 @@ struct Interrupts {
 };
 
 class FirmwareServices;
+// Host work due before an instruction (scripted input). The host loop does it
+// before every real instruction; a replaced firmware call does it before each
+// instruction it models, so a press inside the call lands where it would have.
+class ServiceBoundary {
+public:
+    virtual void before_instruction(Cpu&)=0;
+protected:
+    ~ServiceBoundary()=default;
+};
 struct Bus {
     // Host-selected System Card routine replacements; never serialized guest state.
     FirmwareServices* firmware=nullptr;
+    ServiceBoundary* service_boundary=nullptr;
     // Selected by the source-bound host recipe. Checkpoint decoding inherits
     // this configuration instead of permitting guest state to select it.
     RecorderProfile recorder_profile=RecorderProfile::hardware;

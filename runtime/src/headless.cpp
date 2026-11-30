@@ -17,6 +17,7 @@
 #include "pce/branch_search.hpp"
 #include "pce/title_adapter.hpp"
 #include "pce/firmware_services.hpp"
+#include <algorithm>
 #include "sector_internal.hpp"
 #include <fstream>
 #include <filesystem>
@@ -1270,6 +1271,25 @@ int main(int argc, char** argv) {
             }
             for(unsigned slot=0;slot<5;++slot) bus.joypad.set_pressed(slot,effective_buttons(slot));
         };
+        // The script event in force at a tick, derived from the tick alone, so a
+        // firmware verifier's rewind to a call entry re-applies the earlier press.
+        const auto apply_script=[&](std::uint64_t ticks) {
+            const bool ahead=input_applied<input_events.size() && input_events[input_applied].ticks<=ticks;
+            const bool behind=input_applied && input_events[input_applied-1].ticks>ticks;
+            if(!ahead && !behind)return;
+            const auto due=static_cast<std::size_t>(std::upper_bound(input_events.begin(),input_events.end(),ticks,
+                [](std::uint64_t t,const pce::InputEvent& e){return t<e.ticks;})-input_events.begin());
+            for(unsigned slot=0;slot<5;++slot) pressed[slot]=due ? input_events[due-1].buttons[slot]:initial_pressed[slot];
+            apply_buttons();input_applied=due;
+        };
+        struct ScriptedInput final : pce::ServiceBoundary {
+            const decltype(apply_script)& apply;
+            explicit ScriptedInput(const decltype(apply_script)& a):apply(a) {}
+            void before_instruction(pce::Cpu& c) override {apply(c.ticks);}
+        } scripted_input(apply_script);
+        // Replacing or verifying, the replacement runs the modeled instructions itself.
+        struct BoundaryReset {pce::Bus& bus;~BoundaryReset(){bus.service_boundary=nullptr;}} boundary_reset{bus};
+        if(firmware.any() && !input_events.empty())bus.service_boundary=&scripted_input;
         const auto paused=[&] {return (dev && dev->paused(bus.vdc.video.sequence()))
 #ifdef PCE_DESKTOP
             || host.paused()
@@ -1917,10 +1937,7 @@ int main(int argc, char** argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 if(host_quit || wall_expired) return false;
-                while(input_applied<input_events.size() && input_events[input_applied].ticks<=s.ticks) {
-                    for(unsigned slot=0;slot<5;++slot) pressed[slot]=input_events[input_applied].buttons[slot];
-                    apply_buttons();++input_applied;
-                }
+                apply_script(s.ticks);
                 if(code_capture && (!capture_start_frame || bus.vdc.video.sequence()>=observation_start)) {
                     if(!capture_started) {
                         capture_started=true;capture_actual_frame=bus.vdc.video.sequence();capture_actual_ticks=s.ticks;

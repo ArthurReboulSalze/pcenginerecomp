@@ -12,6 +12,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_hmode",0xE078},{"ex_rcron",0xE07E},{"ex_rcroff",0xE081},{"ex_irqon",0xE084},
     {"ex_setrcr",0xE0A8},{"ex_setred",0xE0AB},{"ex_setwrt",0xE0AE},{"ex_sprdma",0xE09F},
     {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},{"ex_scrmod",0xE06F},{"ex_colorcmd",0xE0E4},
+    {"ma_div16u",0xE0C9},{"ex_joysns",0xE063},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -31,7 +32,9 @@ struct Routine {
     void zp(std::uint8_t address,std::uint8_t value) {write(static_cast<std::uint16_t>(0x2000|address),value);}
     void charge(unsigned count,bool last=false) {
         cycles+=count;s.cycles+=count;s.ticks+=static_cast<std::uint64_t>(count)*s.clock_divisor;
-        if(!last)bus.begin_instruction(s);
+        if(last)return;
+        if(bus.service_boundary)bus.service_boundary->before_instruction(s);
+        bus.begin_instruction(s);
     }
     // ST0/ST1/ST2: the interpreter's fixed-port VDC write and its remaining cycles.
     void st(unsigned port,std::uint8_t value) {
@@ -91,11 +94,13 @@ struct Routine {
     void tya() {s.a=s.y;s.nz(s.a);charge(2);}
     void dex() {--s.x;s.nz(s.x);charge(2);}
     void ina() {++s.a;s.nz(s.a);charge(2);}
-    void rol(std::uint16_t address) {  // ROL abs on work RAM.
+    void rol(std::uint16_t address,unsigned count=7) {  // ROL abs (7) or zp (6) on work RAM.
         const auto value=read(address);const bool carry=(s.p&C)!=0;flag(C,(value&0x80)!=0);
         const auto result=static_cast<std::uint8_t>((value<<1)|(carry ? 1:0));
-        write(address,result);s.nz(result);charge(7);
+        write(address,result);s.nz(result);charge(count);
     }
+    std::uint8_t lda_zp(std::uint8_t address) {s.a=zp(address);s.nz(s.a);charge(4);return s.a;}
+    void sta_zp(std::uint8_t address,std::uint8_t value) {zp(address,value);charge(4);}
     // A block-transfer instruction (TII/TIA/TAI/...): the interpreter's stack
     // pushes, transfer and pops, with its own per-byte device timing.
     void block(std::uint8_t opcode,std::uint16_t source,std::uint16_t destination,std::uint16_t length) {
@@ -164,12 +169,23 @@ void binbcd(Routine& r) {
     r.zp(0xEC,s.x);r.charge(4);r.adc(r.zp(0xEC));r.charge(4);
     s.x=r.pull();s.nz(s.x);r.charge(4);r.flag(C,false);r.charge(2);r.rts();
 }
+// The card's arithmetic lives in bank 3: a BSR to $FDC2 maps it at MPR6, saving
+// the caller's bank at $22BB; the routine's BRA to $FDCE restores it, keeping A
+// and the result flags.
+void bank_in(Routine& r,std::uint16_t return_pc) {
+    auto& s=r.s;
+    r.call(return_pc,8);
+    r.push(s.a);r.charge(3);r.tma6();r.write(0x22BB,s.a);r.charge(5);
+    s.a=3;s.nz(s.a);r.charge(2);r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.rts(false);
+}
+void bank_out(Routine& r) {
+    auto& s=r.s;
+    r.branch(true);r.php();r.push(s.a);r.charge(3);s.a=r.read(0x22BB);s.nz(s.a);r.charge(5);
+    r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.plp();r.rts();
+}
 void mul8u(Routine& r) {
     auto& s=r.s;
-    // Banks the arithmetic code into MPR6, saving the old bank at $22BB.
-    r.charge(4);r.push_word(0xFDE0);r.charge(8);
-    r.push(s.a);r.charge(3);r.tma6();r.write(0x22BB,s.a);r.charge(5);
-    s.a=3;s.nz(s.a);r.charge(2);r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.rts();
+    r.charge(4);bank_in(r,0xFDE0);
     // _cx = _al * _bl by 16-bit shift-and-add over X:A.
     r.push_word(0xFDE3);r.charge(7);
     s.a=r.zp(0xF8);s.nz(s.a);r.charge(4);s.x=r.zp(0xFA);s.nz(s.x);r.charge(4);
@@ -185,10 +201,37 @@ void mul8u(Routine& r) {
         }
         --s.y;s.nz(s.y);r.charge(2);r.branch(s.y!=0);
     } while(s.y);
-    r.zp(0xFD,s.x);r.charge(4);r.zp(0xFC,s.a);r.charge(4);r.rts();
-    // Restore the caller's MPR6, preserving A and the result flags.
-    r.branch(true);r.php();r.push(s.a);r.charge(3);s.a=r.read(0x22BB);s.nz(s.a);r.charge(5);
-    r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.plp();r.rts();
+    r.zp(0xFD,s.x);r.charge(4);r.zp(0xFC,s.a);r.charge(4);r.rts(false);
+    bank_out(r);
+}
+// _cx = _ax / _bx, remainder in _dx, by 16 restoring shift-subtract steps.
+// A zero divisor clears _cx and leaves _dx.
+void div16u(Routine& r) {
+    auto& s=r.s;
+    r.charge(4);bank_in(r,0xFE03);r.call(0xFE06,7);
+    r.lda_zp(0xFA);s.a|=r.zp(0xFB);s.nz(s.a);r.charge(4);
+    if(!s.a) {
+        r.branch(false);r.sta_zp(0xFC,0);r.sta_zp(0xFD,0);
+    } else {
+        r.branch(true);
+        r.sta_zp(0xEC,r.lda_zp(0xFA));r.sta_zp(0xED,r.lda_zp(0xFB));
+        r.lda_zp(0xF8);r.asl_a();r.sta_zp(0xFC,s.a);r.lda_zp(0xF9);r.rol_a();r.sta_zp(0xFD,s.a);
+        r.sta_zp(0xFE,0);r.sta_zp(0xFF,0);s.x=0x10;s.nz(s.x);r.charge(2);
+        do {
+            r.rol(0x20FE,6);r.rol(0x20FF,6);
+            r.lda_zp(0xFF);r.compare(s.a,r.zp(0xED));r.charge(4);
+            if(s.a!=r.zp(0xED)) r.branch(true);
+            else {r.branch(false);r.lda_zp(0xFE);r.compare(s.a,r.zp(0xEC));r.charge(4);}
+            if(!(s.p&C)) r.branch(true);
+            else {
+                r.branch(false);
+                r.lda_zp(0xFE);r.sbc(r.zp(0xEC));r.charge(4);r.sta_zp(0xFE,s.a);
+                r.lda_zp(0xFF);r.sbc(r.zp(0xED));r.charge(4);r.sta_zp(0xFF,s.a);
+            }
+            r.rol(0x20FC,6);r.rol(0x20FD,6);r.dex();r.branch(s.x!=0);
+        } while(s.x);
+    }
+    r.rts(false);bank_out(r);
 }
 
 // VDC register helpers. $20F7 shadows the selected VDC register; $0000 selects
@@ -282,6 +325,46 @@ void sprput(Routine& r) {
         const auto value=static_cast<std::uint8_t>(r.read(0x2216)+1);s.nz(value);r.store(0x2216,value,7);
     }
     s.y=r.pull();s.nz(s.y);r.charge(4);r.rts();
+}
+
+// ex_joysns: reads the five multitap ports. $2228+n = buttons held (directions
+// high nibble, I/II/SELECT/RUN low), $2232+n the previous value, $222D+n newly
+// pressed. A pad whose $2227 bit is set and that newly presses SELECT while holding
+// SELECT+RUN (soft reset) sets $E7 bit 7 and jumps through the hook at $2284.
+void joysns(Routine& r) {
+    auto& s=r.s;
+    const auto nibble_delay=[&] {r.push(s.a);r.charge(3);s.a=r.pull();s.nz(s.a);r.charge(4);r.charge(2);r.charge(2);};
+    r.charge(4);
+    r.lda(0x01);r.store(0x1000,s.a,5);r.lda(0x03);r.store(0x1000,s.a,5);s.y=0;r.charge(2);
+    do {
+        const auto pad=static_cast<std::uint16_t>(s.y);
+        r.lda(0x01);r.store(0x1000,s.a,5);nibble_delay();
+        load_abs(r,0x2228+pad);r.write(0x2232+pad,s.a);r.charge(5);
+        load_abs(r,0x1000);for(unsigned shift=0;shift<4;++shift)r.asl_a();r.write(0x2228+pad,s.a);r.charge(5);
+        r.store(0x1000,0,5);nibble_delay();
+        load_abs(r,0x1000);and_imm(r,0x0F);ora_abs(r,0x2228+pad);r.eor(0xFF);r.write(0x2228+pad,s.a);r.charge(5);
+        s.a^=r.read(0x2232+pad);s.nz(s.a);r.charge(5);and_abs(r,0x2228+pad);r.write(0x222D+pad,s.a);r.charge(5);
+        ++s.y;s.nz(s.y);r.charge(2);r.compare(s.y,5);r.charge(2);r.branch(s.y<5);
+    } while(s.y<5);
+    s.y=0;r.charge(2);
+    do {
+        const auto pad=static_cast<std::uint16_t>(s.y);
+        load_abs(r,0x2227);s.a&=static_cast<std::uint8_t>(1U<<s.y);s.nz(s.a);r.charge(5);  // The card's pad-bit table.
+        if(s.a) {
+            r.branch(false);load_abs(r,0x222D+pad);r.compare(s.a,0x04);r.charge(2);
+            if(s.a==0x04) {
+                r.branch(false);load_abs(r,0x2228+pad);r.compare(s.a,0x0C);r.charge(2);
+                if(s.a==0x0C) {  // JMP ($2284): the game's reset hook; never returns here.
+                    r.branch(false);r.lda(0x80);r.sta_zp(0xE7,s.a);
+                    s.pc=static_cast<std::uint16_t>(r.read(0x2284)|(unsigned(r.read(0x2285))<<8));r.charge(7,true);
+                    return;
+                }
+            }
+            r.branch(true);
+        } else r.branch(true);
+        ++s.y;s.nz(s.y);r.charge(2);r.compare(s.y,5);r.charge(2);r.branch(s.y<5);
+    } while(s.y<5);
+    r.rts();
 }
 
 // ex_scrmod: the screen mode at $2244-$2246 (A: mode bits 0 and 2; X: display
@@ -457,7 +540,8 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     if(!enabled(service))throw Fault("firmware service is not enabled");
     if(s.pc!=firmware_service_info(service).entry || s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
     require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u ||
-                  service==FirmwareService::ex_sprput || service==FirmwareService::ex_scrmod);
+                  service==FirmwareService::ex_sprput || service==FirmwareService::ex_scrmod ||
+                  service==FirmwareService::ma_div16u);
     bus.begin_instruction(s);
     Routine routine{bus,s};
     switch(service) {
@@ -476,6 +560,8 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::ex_sprput: sprput(routine);break;
     case FirmwareService::ex_scrmod: scrmod(routine);break;
     case FirmwareService::ex_colorcmd: colorcmd(routine);break;
+    case FirmwareService::ma_div16u: div16u(routine);break;
+    case FirmwareService::ex_joysns: joysns(routine);break;
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

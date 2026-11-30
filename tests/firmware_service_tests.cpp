@@ -114,6 +114,83 @@ void mul8u() {
     require(r.exit.p==(pce::I|pce::Z) && r.exit.cycles==289,"product flags or cycles differ");
     require(r.exit.mpr[6]==0x07 && r.exit.mpr_latch==0x07 && ram(b,0x22BB)==0x07,"MPR6 save/restore differs");
 }
+// ma_div16u: _cx = _ax / _bx, _dx = remainder, through the same bank 3 wrapper.
+void div16u() {
+    struct Case {unsigned dividend,divisor,quotient,remainder;};
+    for(const auto& c:{Case{1000,7,142,6},Case{0xFFFF,1,0xFFFF,0},Case{0x1234,0x1234,1,0},Case{5,0x8000,0,5},
+                       Case{0xFFFF,0xFFFF,1,0},Case{40000,300,133,100}}) {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        (*b.bytes)[0x1F00F8]=std::uint8_t(c.dividend);(*b.bytes)[0x1F00F9]=std::uint8_t(c.dividend>>8);
+        (*b.bytes)[0x1F00FA]=std::uint8_t(c.divisor);(*b.bytes)[0x1F00FB]=std::uint8_t(c.divisor>>8);
+        auto s=called(0xE0C9);s.p=pce::I;
+        const auto r=run(b,services,s);
+        require((ram(b,0x20FC)|ram(b,0x20FD)<<8)==c.quotient && (ram(b,0x20FE)|ram(b,0x20FF)<<8)==c.remainder,
+                "quotient or remainder differs");
+        require(r.exit.x==0 && r.exit.mpr[6]==0x07 && ram(b,0x22BB)==0x07 && (r.exit.p&(pce::I|pce::Z))==(pce::I|pce::Z),
+                "division registers, MPR6 or flags differ");
+    }
+    // Zero divisor: _cx cleared, _dx kept. JMP 4, bank in 38, JSR 7, test and clear
+    // 25 (LDA/ORA 8, BNE 2, two STZ 8, RTS 7), BRA 4 and restore 31.
+    auto bus=machine();auto& b=*bus;auto services=all();
+    (*b.bytes)[0x1F00F8]=0x34;(*b.bytes)[0x1F00FC]=0x55;(*b.bytes)[0x1F00FE]=0x66;
+    auto s=called(0xE0C9);s.p=pce::C;s.a=0x77;
+    const auto r=run(b,services,s);
+    require(ram(b,0x20FC)==0 && ram(b,0x20FD)==0 && ram(b,0x20FE)==0x66,"zero divisor result differs");
+    require(r.exit.cycles==109 && r.exit.a==0 && r.exit.p==(pce::C|pce::Z),"zero divisor cycles or flags differ");
+}
+// ex_joysns on a five-port multitap: held (pressed = 1), previous, newly pressed.
+std::unique_ptr<pce::Bus> pad_machine() {
+    auto bus=machine();bus->kind[0xFF]=pce::BankKind::io;bus->joypad.enabled=true;bus->joypad.set_multitap(true);
+    return bus;
+}
+void joysns() {
+    {
+        auto bus=pad_machine();auto& b=*bus;auto services=all();
+        b.joypad.set_pressed(0,0x21);b.joypad.set_pressed(2,0x48);b.joypad.set_pressed(4,0x0C);
+        for(unsigned i=0;i<5;++i)(*b.bytes)[0x1F0228+i]=0x01;  // Previously: button I held on every pad.
+        (*b.bytes)[0x1F0227]=0x00;  // Soft reset disabled on every pad.
+        auto s=called(0xE063);s.y=0x99;
+        const auto r=run(b,services,s);
+        const std::uint8_t held[]={0x21,0x00,0x48,0x00,0x0C};
+        for(unsigned i=0;i<5;++i) {
+            require(ram(b,0x2228+i)==held[i] && ram(b,0x2232+i)==0x01,"held or previous pad state differs");
+            require(ram(b,0x222D+i)==(held[i]&~0x01),"newly pressed buttons differ");
+        }
+        require(r.exit.y==5 && b.joypad.selected==4,"pad loop did not read ports 0-4");
+        // JMP 4; setup 16 (two LDA/STA, CLY). Per pad 104: select 18 (LDA, STA, PHA/PLA,
+        // two NOPs), save 10, directions 18, buttons select 16, combine 19, new 15,
+        // INY/CPY/BCC 8. CLY 2; per pad mask test 22 (LDA, AND, BEQ taken, INY/CPY/BCC).
+        // The last BCC of each loop falls through (-2). RTS 7.
+        require(r.exit.cycles==4+16+(5*104-2)+2+(5*22-2)+7,"ex_joysns cycles differ");
+    }
+    {   // A host press due inside the call lands at that instruction: ports read
+        // before it see the old buttons, ports read after it the new ones.
+        struct Press final : pce::ServiceBoundary {
+            pce::Bus& bus;unsigned calls=0;
+            explicit Press(pce::Bus& b):bus(b) {}
+            void before_instruction(pce::Cpu&) override {
+                if(++calls==60)for(unsigned slot=0;slot<5;++slot)bus.joypad.set_pressed(slot,0x10);
+            }
+        };
+        auto bus=pad_machine();auto& b=*bus;auto services=all();
+        Press press(b);b.service_boundary=&press;
+        run(b,services,called(0xE063));
+        unsigned first_new=5;
+        for(unsigned i=0;i<5;++i)if(ram(b,0x2228+i)==0x10 && first_new==5)first_new=i;
+        require(first_new>0 && first_new<5 && press.calls>60,"in-call press did not split the pad reads");
+        for(unsigned i=0;i<5;++i)require(ram(b,0x2228+i)==(i<first_new ? 0:0x10),"in-call press landed out of order");
+    }
+    {   // SELECT+RUN held with SELECT newly pressed on an enabled pad: the reset hook.
+        auto bus=pad_machine();auto& b=*bus;auto services=all();
+        b.joypad.set_pressed(1,0x0C);
+        (*b.bytes)[0x1F0229]=0x08;(*b.bytes)[0x1F0227]=0x02;
+        (*b.bytes)[0x1F0284]=0x00;(*b.bytes)[0x1F0285]=0x60;
+        auto s=called(0xE063);caller(b,s);const auto sp=s.sp;b.firmware=&services;
+        require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"soft reset did not complete");
+        b.firmware=nullptr;
+        require(s.pc==0x6000 && s.sp==sp && ram(b,0x20E7)==0x80,"soft reset did not jump through $2284");
+    }
+}
 // VDC register routines: register values, RAM shadows and cycles derived by hand
 // from the instruction table plus the HuC6280's one extra cycle per VDC port access.
 void vdc_routines() {
@@ -317,7 +394,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

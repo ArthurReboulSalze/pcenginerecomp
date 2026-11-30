@@ -61,6 +61,13 @@ visible to verification: an interrupt that the real routine would take inside
 the call is taken at the return address instead, because a replaced call has no
 real PC to interrupt.
 
+Scripted input is not deferred the same way. The host applies input-script
+events before every real instruction, and before each instruction a replaced
+routine models (`Bus::service_boundary`), so a press due inside an `ex_joysns`
+call reaches exactly the port reads after it. The host derives the event in
+force from the tick alone, so the verifier's rewind to a call entry restores the
+earlier buttons before the replacement runs.
+
 ## Services
 
 | Entry | Name | Effect |
@@ -88,6 +95,8 @@ real PC to interrupt.
 | `$E0A2` | `ex_satclr` | Clears the 256-word sprite table at `satb_addr` and resets the slot `$2216` |
 | `$E0A5` | `ex_sprput` | Writes the entry at `$2217-$221E` to slot `$2216` and advances it; a full table sets C |
 | `$E06F` | `ex_scrmod` | Screen mode from A (bits 0, 2), X (width in tiles) and Y (height): VDC R10-R14, the VCE dot clock and MWR via `ex_dotmod`'s body. Out of range: mode 0, 32x30, then A = 1 and C set |
+| `$E0C9` | `ma_div16u` | `_cx = _ax / _bx`, remainder in `_dx`, through the card's banked arithmetic; a zero divisor clears `_cx` and leaves `_dx` |
+| `$E063` | `ex_joysns` | Reads the five multitap ports: `$2228+n` held, `$2232+n` previous, `$222D+n` newly pressed. With the pad's `$2227` bit set, newly pressing SELECT while holding SELECT+RUN sets `$E7` bit 7 and jumps through the reset hook `$2284` (no return) |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -95,8 +104,9 @@ reproduce through the interpreter's timed write path. Each VCE access
 costs one extra cycle as well. A block transfer inside a routine (`ex_colorcmd`'s
 TII and its stub's TIA/TAI) runs through the interpreter's own transfer, with
 its stack pushes, setup cycles and per-byte device timing. Milestone 1 covered the
-first eight routines; milestone 2 adds the VDC and VCE routines. CD, ADPCM, BRAM,
-PSG and joypad routines, the interrupt handlers and a boot that starts
+first eight routines; milestone 2 adds the VDC and VCE routines; milestone 3 adds
+`ma_div16u` and `ex_joysns`, with the backup-RAM routines next. CD, ADPCM and PSG
+routines, `ex_vsync`, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
 

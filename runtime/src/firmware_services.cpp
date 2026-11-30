@@ -11,8 +11,12 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
-// Each charges the documented HuC6280 cycles of the instruction it stands for;
-// nothing retires until the whole routine has completed.
+// Each charge() closes one modeled instruction: its accesses already happened
+// at that instruction's start tick, its documented cycles advance the clock,
+// and the next instruction starts (devices synced, interrupts sampled), so
+// device time moves per instruction exactly as in the real routine. Nothing
+// retires until the routine has returned; an interrupt sampled at its final
+// RTS is serviced at the return address.
 struct Routine {
     Bus& bus;
     Cpu& s;
@@ -21,7 +25,15 @@ struct Routine {
     void write(std::uint16_t address,std::uint8_t value) {bus.write(s,address,value);}
     std::uint8_t zp(std::uint8_t address) {return read(static_cast<std::uint16_t>(0x2000|address));}
     void zp(std::uint8_t address,std::uint8_t value) {write(static_cast<std::uint16_t>(0x2000|address),value);}
-    void charge(unsigned count) {cycles+=count;}
+    void charge(unsigned count,bool last=false) {
+        cycles+=count;s.cycles+=count;s.ticks+=static_cast<std::uint64_t>(count)*s.clock_divisor;
+        if(!last)bus.begin_instruction(s);
+    }
+    // A store instruction: the interpreter's timed write (PSG flushes its base clocks).
+    void store(std::uint16_t address,std::uint8_t value,unsigned base) {
+        const auto before=s.cycles;const auto remaining=bus.write_timed(s,address,value,base);
+        cycles+=static_cast<unsigned>(s.cycles-before);charge(remaining);
+    }
     void push(std::uint8_t value) {pce::push(bus,s,value);}
     std::uint8_t pull() {return pce::pop(bus,s);}
     void push_word(std::uint16_t value) {push(static_cast<std::uint8_t>(value>>8));push(static_cast<std::uint8_t>(value));}
@@ -52,7 +64,7 @@ struct Routine {
     void tam6() {s.mpr[6]=s.a;s.mpr_latch=s.a;charge(5);}
     void rts() {
         const auto low=pull(),high=pull();
-        s.pc=static_cast<std::uint16_t>((low|(unsigned(high)<<8))+1);charge(7);
+        s.pc=static_cast<std::uint16_t>((low|(unsigned(high)<<8))+1);charge(7,true);
     }
     void branch(bool taken) {charge(taken ? 4:2);}
 };
@@ -229,7 +241,7 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];
-    bus.retire_service(s,routine.cycles);
+    bus.retire_service(s,0); // Cycles already advanced per modeled instruction.
 }
 std::string FirmwareServices::status_json() const {
     std::ostringstream json;json<<"{\"card\":\"super-3.0\",\"services\":{";

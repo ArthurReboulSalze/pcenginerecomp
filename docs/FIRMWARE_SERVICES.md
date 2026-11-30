@@ -52,11 +52,14 @@ instruction step: `native_steps` and `interpreter_steps` do not move, and code
 captures do not count it. The final report and the TCP `status` reply carry
 `firmware_services` with the number of calls of each service.
 
-Two differences from the real routine are deliberate and visible to
-verification. Device time advances once at the end of the call rather than per
-instruction, and an interrupt that would have been taken inside the routine is
-taken at its return address instead. The milestone-1 routines touch only CPU
-state and work RAM, so neither difference changes their effect.
+Device time advances per modeled instruction, as in the real routine. Each
+instruction's accesses happen at its start tick, its documented cycles advance
+the clock, and the next instruction starts with devices synced and interrupts
+sampled. Stores to device registers use the interpreter's timed write, so PSG
+stores flush their base clocks the same way. One difference is deliberate and
+visible to verification: an interrupt that the real routine would take inside
+the call is taken at the return address instead, because a replaced call has no
+real PC to interrupt.
 
 ## Milestone 1 services
 

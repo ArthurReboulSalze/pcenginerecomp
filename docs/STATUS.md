@@ -37,10 +37,11 @@ services, also show **zero mismatches**:
 Replace mode on the opening (services replacing the routines) gives
 byte-identical full WRAM and RGB frames at frame 22,570 and at the loader seed,
 with the same per-service call counts. Native steps drop by 231,106, which are
-the replaced firmware instructions. **The guest PCM hash differs while its frame
-count is equal.** That is the documented once-per-call device-time advance
-shifting PSG/ADPCM sample generation. It does not matter for these routines'
-effects, but audio parity becomes a requirement for the CD/ADPCM milestones.
+the replaced firmware instructions. **The guest PCM hash differed while its
+frame count was equal**, because device time then advanced once per call. It now
+advances per modeled instruction, as in the real routine. The authored real-card
+driver still matches all 3,596 calls and ends in the identical host state; the
+audio comparison is re-measured on Ys III's next build.
 
 ## Native Ninja Spirit TAS replay under the recorder profile
 

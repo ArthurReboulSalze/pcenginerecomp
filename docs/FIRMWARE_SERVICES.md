@@ -104,6 +104,7 @@ earlier buttons before the replacement runs.
 | `$E02D` | `cd_fade` | The fade command, A bits 0-3, to `$180F` |
 | `$E042` | `ad_stop` | Stops ADPCM playback (clears `$1802` bits 2-3 and `$180D` bits 5-6) and its state at `$229D-$22A0`, `$22A5` |
 | `$E045` | `ad_stat` | X = busy (`$180C` bit 0, else `$1803` bit 2), A = playing (`$180D` bit 5, else `$180C` bit 3) |
+| `$E036` | `ad_read` | `_ax` bytes of ADPCM RAM at `_cx` to `_bx`: `_dh` = 0 CPU memory, `$FF` VRAM, 1-6 bank `_bl` mapped at MPR `_dh`; other `_dh` returns A = `$22`. Resumable |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -113,11 +114,9 @@ TII and its stub's TIA/TAI) runs through the interpreter's own transfer, with
 its stack pushes, setup cycles and per-byte device timing. Milestone 1 covered the
 first eight routines; milestone 2 adds the VDC and VCE routines; milestone 3 adds
 `ma_div16u`, `ex_joysns` and the backup-RAM routines Ys III calls; milestone 4
-starts with the CD/ADPCM routines that never wait on the drive. The rest of the
-CD/ADPCM routines (`cd_base`, `cd_read`, `cd_play`, `ad_trans`, `ad_read`,
-`ad_cplay`) poll the drive's SCSI handshake with interrupts enabled, often for
-several frames, so taking their interrupts only at the return would skip the
-game's VSync handler; they need a replacement that can take an interrupt mid-call.
+starts with the CD/ADPCM routines that never wait on the drive. Routines that wait on the
+drive or ADPCM with interrupts enabled are resumable (below); `ad_read` is the
+first, and `cd_base`, `cd_read`, `cd_play`, `ad_trans` and `ad_cplay` follow.
 PSG routines, `ex_vsync`, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
@@ -134,6 +133,26 @@ status for the next VBlank edge before `CLI`, so one call takes most of a frame
 that wait instruction by instruction against the real VDC status. User buffers
 are reached the card's way, through the saved MPRs mapped at `$A000`. Like the
 card, `bm_read` and `bm_write` treat a zero length as 65,536 bytes.
+
+### Resumable routines
+
+A routine that waits with interrupts enabled cannot defer its interrupts to the
+return: a CD or ADPCM wait can span frames, and the game's VSync handler must
+run on time. A resumable replacement is written as one case per card
+instruction, keyed by the instruction's card PC, and its dispatcher checks every
+instruction boundary for a due interrupt. When one is due it stops there with
+the CPU at that card PC and takes the interrupt exactly as the hardware would:
+the handler sees the same pushed PC and flags as with the real card. The service
+keeps a *suspension* (service, card PC, SP and the routine's own open
+subroutine calls); when the handler's RTI returns to that PC with that SP, the
+replacement continues from the same instruction. The TCP `status` and the final
+report count `suspended` and `open_suspensions`.
+
+Suspensions are host state and are not serialized. After a checkpoint restore
+taken inside a handler, the RTI lands on the card PC and, with a BIOS present,
+the real routine finishes the call from identical machine state. The verifier
+compares only calls that the real routine finished without an interrupt; for
+interrupted calls the evidence is a replace-mode run against the real run.
 
 ## Verifying against the real firmware
 

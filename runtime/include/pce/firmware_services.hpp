@@ -21,9 +21,9 @@ namespace pce {
 enum class FirmwareService : std::uint8_t {
     ex_getver, ex_setvec, ex_bgoff, ex_spron, ex_dspon, ex_dspoff, ex_binbcd, ma_mul8u,
     ex_scrsiz, ex_dotmod, ex_imode, ex_vmode, ex_hmode, ex_rcron, ex_rcroff, ex_irqon,
-    ex_setrcr, ex_setred, ex_setwrt, ex_sprdma, ex_satclr, ex_sprput, ex_scrmod, ex_colorcmd, ma_div16u, ex_joysns, bm_free, bm_read, bm_write, bm_files, cd_fade, ad_stop, ad_stat,
+    ex_setrcr, ex_setred, ex_setwrt, ex_sprdma, ex_satclr, ex_sprput, ex_scrmod, ex_colorcmd, ma_div16u, ex_joysns, bm_free, bm_read, bm_write, bm_files, cd_fade, ad_stop, ad_stat, ad_read,
 };
-inline constexpr unsigned firmware_service_count=33;
+inline constexpr unsigned firmware_service_count=34;
 struct FirmwareServiceInfo { const char* name; std::uint16_t entry; };
 const FirmwareServiceInfo& firmware_service_info(FirmwareService);
 std::optional<FirmwareService> firmware_service_named(std::string_view);
@@ -41,22 +41,42 @@ struct FirmwareAccess {
 void attach_firmware_log(Bus&,Cpu&,std::vector<FirmwareAccess>*) noexcept;
 void detach_firmware_log() noexcept;
 
+// A resumable routine that stopped at an instruction boundary to take an
+// interrupt, exactly where the real card would. The handler's RTI returns to
+// this card PC with this stack pointer, and the replacement continues there.
+struct FirmwareSuspension {
+    FirmwareService service{};
+    std::uint16_t pc=0;
+    std::uint8_t sp=0;
+    std::uint8_t depth=0;  // Card subroutine calls still open (JSR/BSR not yet returned).
+    bool operator==(const FirmwareSuspension&) const=default;
+};
+
 class FirmwareServices {
 public:
     void enable(FirmwareService service) {enabled_[index(service)]=true;}
     bool enabled(FirmwareService service) const {return enabled_[index(service)];}
     bool any() const;
-    // The enabled service whose jump-table entry this CPU state is at.
+    // The enabled service whose jump-table entry this CPU state is at, or a
+    // suspended resumable routine whose handler has just returned here.
     std::optional<FirmwareService> entered(const Cpu&) const;
-    // Perform one call in place of the real routine, ending at its caller.
-    // The routine is one service retirement: no native or interpreted step.
+    // Perform one call in place of the real routine, ending at its caller, or
+    // at a suspension when a resumable routine must take an interrupt.
+    // Each run is one service retirement: no native or interpreted step.
     void replace(FirmwareService,Bus&,Cpu&);
     std::uint64_t calls(FirmwareService service) const {return calls_[index(service)];}
+    // Host state, not serialized: after a checkpoint restore mid-suspension the
+    // RTI lands on the card PC and the real routine (BIOS present) finishes.
+    const std::vector<FirmwareSuspension>& suspensions() const {return suspensions_;}
+    void drop_suspensions(std::size_t keep) {if(suspensions_.size()>keep)suspensions_.resize(keep);}
+    std::uint64_t suspended() const {return suspended_;}
     std::string status_json() const;
 private:
     static unsigned index(FirmwareService service) {return static_cast<unsigned>(service);}
     std::array<bool,firmware_service_count> enabled_{};
     std::array<std::uint64_t,firmware_service_count> calls_{};
+    std::vector<FirmwareSuspension> suspensions_;
+    std::uint64_t suspended_=0;
 };
 
 // Call-by-call comparison against the real System Card. begin() is called at an

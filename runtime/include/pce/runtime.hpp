@@ -422,6 +422,8 @@ struct Bus {
     void enable_audio_output(AudioProfile profile=AudioProfile::raw,unsigned output_rate=44100,
                              AudioTiming timing=AudioTiming::gear); // Before execution.
     std::uint8_t irq_requests() const;
+    // The vector the next service_interrupt() would take, or 0 for none.
+    unsigned interrupt_vector(const Cpu& cpu) const;
     void service_interrupt(Cpu& cpu);
     void sample_interrupt(Cpu& cpu);
     void retire(Cpu& cpu, unsigned cycles, bool native);

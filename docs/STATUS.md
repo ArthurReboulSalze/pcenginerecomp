@@ -94,6 +94,17 @@ the HuC6280 takes it from the result, as MAME and Geargrafx do and as the
 interpreter already did. The remaining CD/ADPCM routines wait on the drive with
 interrupts enabled and need interruptible replacements first.
 
+Resumable replacements now exist, starting with `ad_read` (34 services): one
+case per card instruction keyed by card PC, a dispatcher that stops at the
+boundary where an interrupt is due, and a suspension that resumes when the
+handler's RTI comes back. The private driver filled ADPCM RAM with the real
+`ad_write`, enabled VBlank interrupts with `ex_irqon`, and read back to RAM,
+VRAM and a mapped bank. The two uninterrupted `ad_read` calls matched call by
+call. In replace mode all 28 VBlank interrupts were taken inside replaced
+`ad_read` calls and all 28 resumed; the run ends in the identical final host
+state as the real BIOS run, including ticks, interrupt count and a checksum of
+every destination.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

@@ -14,7 +14,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},{"ex_scrmod",0xE06F},{"ex_colorcmd",0xE0E4},
     {"ma_div16u",0xE0C9},{"ex_joysns",0xE063},
     {"bm_free",0xE04B},{"bm_read",0xE04E},{"bm_write",0xE051},{"bm_files",0xE057},
-    {"cd_fade",0xE02D},{"ad_stop",0xE042},{"ad_stat",0xE045},
+    {"cd_fade",0xE02D},{"ad_stop",0xE042},{"ad_stat",0xE045},{"ad_read",0xE036},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -28,13 +28,19 @@ struct Routine {
     Bus& bus;
     Cpu& s;
     unsigned cycles=0;
+    // A resumable routine's dispatcher handles every instruction boundary
+    // itself (it may stop there for an interrupt), so charge() only counts.
+    bool resumable=false;
     std::uint8_t read(std::uint16_t address) {return bus.read(s,address);}
     void write(std::uint16_t address,std::uint8_t value) {bus.write(s,address,value);}
     std::uint8_t zp(std::uint8_t address) {return read(static_cast<std::uint16_t>(0x2000|address));}
     void zp(std::uint8_t address,std::uint8_t value) {write(static_cast<std::uint16_t>(0x2000|address),value);}
     void charge(unsigned count,bool last=false) {
         cycles+=count;s.cycles+=count;s.ticks+=static_cast<std::uint64_t>(count)*s.clock_divisor;
-        if(last)return;
+        if(last || resumable)return;
+        boundary();
+    }
+    void boundary() {
         if(bus.service_boundary)bus.service_boundary->before_instruction(s);
         bus.begin_instruction(s);
     }
@@ -499,17 +505,13 @@ void colorcmd(Routine& r) {
     r.write(0x221F,0);r.charge(5);r.rts();
 }
 
-// Backup RAM: the card's file system in bank $F7 (mapped at $8000 while open).
-// Header: "HUBM", $8004/$8005 end of BRAM, $8006/$8007 end of used space; the
-// directory starts at $8010. An entry is a 16-bit length, a 16-bit checksum
-// and a 12-byte name, followed by its data. Every routine opens BRAM (saving
-// all eight MPRs at $22B5, slow speed, interrupts off, $1807 unlock) and
-// closes it, which waits for a VBlank edge on the VDC status. Each operation
-// below is one card instruction, in order, with its documented cycles.
-struct Bram {
+// One card instruction per call, by mnemonic and addressing mode, with the
+// interpreter's semantics and cycles: zp 4, zp,X 4, abs/abs,X/abs,Y 5,
+// (zp)/(zp),Y 7, #imm 2; INC/DEC zp 6, abs 7; TSB/TRB abs 7.
+struct Ops {
     Routine& r;
     Cpu& s;
-    explicit Bram(Routine& routine):r(routine),s(routine.s) {}
+    explicit Ops(Routine& routine):r(routine),s(routine.s) {}
     std::uint16_t zp_addr(std::uint8_t z) const {return static_cast<std::uint16_t>(0x2000|z);}
     std::uint16_t ptr(std::uint8_t z) {
         return static_cast<std::uint16_t>(r.read(zp_addr(z))|(unsigned(r.read(zp_addr(static_cast<std::uint8_t>(z+1))))<<8));
@@ -572,9 +574,52 @@ struct Bram {
     void phx() {r.push(s.x);r.charge(3);}
     void pla() {s.a=r.pull();s.nz(s.a);r.charge(4);}
     void rol_a() {r.rol_a();}
+    void asl_a() {r.asl_a();}
+    void lsr_a() {r.lsr_a();}
+    void ldx_zp(std::uint8_t z) {s.x=r.read(zp_addr(z));s.nz(s.x);r.charge(4);}
+    void ldy_zp(std::uint8_t z) {s.y=r.read(zp_addr(z));s.nz(s.y);r.charge(4);}
+    void stx_abs(std::uint16_t a) {store(a,s.x,5);}
+    void sty_abs(std::uint16_t a) {store(a,s.y,5);}
+    void stz_abs(std::uint16_t a) {store(a,0,5);}
+    void eor_imm(std::uint8_t v) {s.a^=v;s.nz(s.a);r.charge(2);}
+    void dea() {--s.a;s.nz(s.a);r.charge(2);}
+    // TSB/TRB abs: N/V from the old value, Z from the result (the HuC6280 rule).
+    void test_bits(std::uint16_t address,bool set) {
+        const auto value=r.read(address);
+        const auto result=static_cast<std::uint8_t>(set ? value|s.a:value&~s.a);
+        s.p=static_cast<std::uint8_t>((s.p&~(N|V|Z))|(value&0xC0)|(result==0 ? Z:0));
+        store(address,result,7);
+    }
+    void tsb_abs(std::uint16_t a) {test_bits(a,true);}
+    void trb_abs(std::uint16_t a) {test_bits(a,false);}
+    // TMA/TAM with any selector mask, as the interpreter: TMA ORs the selected MPRs.
+    void tma_mask(std::uint8_t mask) {
+        if(mask) {
+            unsigned combined=0;
+            for(unsigned bit=0;bit<8;++bit)if(mask&(1U<<bit))combined|=s.mpr[bit];
+            s.mpr_latch=static_cast<std::uint8_t>(combined);
+        }
+        s.a=s.mpr_latch;r.charge(4);
+    }
+    void tam_mask(std::uint8_t mask) {
+        for(unsigned bit=0;bit<8;++bit)if(mask&(1U<<bit))s.mpr[bit]=s.a;
+        if(mask)s.mpr_latch=s.a;
+        r.charge(5);
+    }
     bool z() const {return (s.p&Z)!=0;}
     bool c() const {return (s.p&C)!=0;}
     bool n() const {return (s.p&N)!=0;}
+};
+
+// Backup RAM: the card's file system in bank $F7 (mapped at $8000 while open).
+// Header: "HUBM", $8004/$8005 end of BRAM, $8006/$8007 end of used space; the
+// directory starts at $8010. An entry is a 16-bit length, a 16-bit checksum
+// and a 12-byte name, followed by its data. Every routine opens BRAM (saving
+// all eight MPRs at $22B5, slow speed, interrupts off, $1807 unlock) and
+// closes it, which waits for a VBlank edge on the VDC status. Each operation
+// below is one card instruction, in order, with its documented cycles.
+struct Bram : Ops {
+    using Ops::Ops;
     void jsr(std::uint16_t at) {r.call(static_cast<std::uint16_t>(at+2),7);}
     void rts() {r.rts(false);}
 
@@ -831,6 +876,220 @@ void bm_files(Routine& r) {
     b.cla();r.charge(4);b.close(true);
 }
 
+// A resumable routine: one switch case per card instruction, keyed by its card
+// PC, each returning the next PC (or nothing once the routine has returned to
+// its caller). The dispatcher checks every boundary for a due interrupt and, if
+// one is due, stops there with the CPU at that card PC; the handler's RTI comes
+// back to it and the routine resumes. depth counts the card's own open JSR/BSR
+// calls, so the RTS that leaves the routine is the one at depth 0.
+struct Card : Ops {
+    using Ops::Ops;
+    unsigned depth=0;
+    using Next=std::optional<std::uint16_t>;
+    Next branch(bool taken,std::uint16_t target,std::uint16_t next) {r.branch(taken);return taken ? target:next;}
+    Next bne(std::uint16_t t,std::uint16_t f) {return branch(!z(),t,f);}
+    Next beq(std::uint16_t t,std::uint16_t f) {return branch(z(),t,f);}
+    Next bcc(std::uint16_t t,std::uint16_t f) {return branch(!c(),t,f);}
+    Next bcs(std::uint16_t t,std::uint16_t f) {return branch(c(),t,f);}
+    Next bmi(std::uint16_t t,std::uint16_t f) {return branch(n(),t,f);}
+    Next bpl(std::uint16_t t,std::uint16_t f) {return branch(!n(),t,f);}
+    Next bra(std::uint16_t t) {r.branch(true);return t;}
+    Next jmp(std::uint16_t t) {r.charge(4);return t;}
+    Next jsr(std::uint16_t at,std::uint16_t t) {r.call(static_cast<std::uint16_t>(at+2),7);++depth;return t;}
+    Next bsr(std::uint16_t at,std::uint16_t t) {r.call(static_cast<std::uint16_t>(at+1),8);++depth;return t;}
+    Next rts() {
+        r.rts(depth==0);
+        if(!depth)return std::nullopt;
+        --depth;return s.pc;
+    }
+    // The card's self-written RAM stub at $228E: TMA or TAM with the selector
+    // at $228F, then RTS at $2290 (written by the routine before its first call).
+    Next stub_mpr() {
+        const auto opcode=r.read(0x228E),mask=r.read(0x228F);
+        if(opcode==0x43)tma_mask(mask);
+        else if(opcode==0x53)tam_mask(mask);
+        else throw Fault("card MPR stub at $228E is not TMA/TAM");
+        return 0x2290;
+    }
+    Next stub_return() {
+        if(r.read(0x2290)!=0x60)throw Fault("card MPR stub at $2290 is not RTS");
+        return rts();
+    }
+};
+// Runs from pc. True when the routine has returned to its caller; false when it
+// stopped at the boundary before s.pc to take an interrupt.
+template<class Step> bool run_card(Card& c,std::uint16_t pc,Step step) {
+    auto& bus=c.r.bus;auto& s=c.s;
+    for(bool first=true;;first=false) {
+        if(!first) {
+            bus.sync(s);
+            if(bus.interrupt_vector(s)) {s.pc=pc;return false;}
+            c.r.boundary();
+        }
+        const auto next=step(c,pc);
+        if(!next)return true;
+        pc=*next;
+    }
+}
+
+// ad_read ($F420): _cx bytes of ADPCM RAM at _ax to _bx. _dh selects the
+// target: 0 CPU memory at _bx, $FF VRAM at _bx (VDC data ports), 1-6 the bank
+// _bl mapped at MPR _dh (through the $228E stub); anything else returns A=$22.
+// Each byte waits for the ADPCM busy flag ($180C bit 7) with interrupts enabled.
+Card::Next ad_read_step(Card& c,std::uint16_t pc) {
+    switch(pc) {
+    case 0xE036: return c.jmp(0xF420);
+    case 0xF350: c.lda_imm(0x01); return 0xF352;
+    case 0xF352: c.sta_abs(0x2272); return 0xF355;
+    case 0xF355: c.lda_zp(0xFA); return 0xF357;
+    case 0xF357: c.sta_abs(0x0002); return 0xF35A;
+    case 0xF35A: c.lda_zp(0xFB); return 0xF35C;
+    case 0xF35C: c.sta_abs(0x0003); return 0xF35F;
+    case 0xF35F: return c.rts();
+    case 0xF417: c.lda_abs(0x180C); return 0xF41A;
+    case 0xF41A: return c.bmi(0xF417,0xF41C);
+    case 0xF41C: c.lda_abs(0x180A); return 0xF41F;
+    case 0xF41F: return c.rts();
+    case 0xF420: return c.jsr(0xF420,0xF6F4);
+    case 0xF423: return c.bne(0xF420,0xF425);
+    case 0xF425: c.ldx_zp(0xFC); return 0xF427;
+    case 0xF427: c.ldy_zp(0xFD); return 0xF429;
+    case 0xF429: return c.jsr(0xF429,0xF742);
+    case 0xF42C: return c.jsr(0xF42C,0xF718);
+    case 0xF42F: return c.bsr(0xF42F,0xF417);
+    case 0xF431: c.lda_zp(0xFF); return 0xF433;
+    case 0xF433: return c.beq(0xF43C,0xF435);
+    case 0xF435: c.cmp_imm(0xFF); return 0xF437;
+    case 0xF437: return c.beq(0xF456,0xF439);
+    case 0xF439: return c.jmp(0xF484);
+    case 0xF43C: return c.bsr(0xF43C,0xF417);
+    case 0xF43E: c.sta_zpi(0xFA); return 0xF440;
+    case 0xF440: c.inc_zp(0xFA); return 0xF442;
+    case 0xF442: return c.bne(0xF446,0xF444);
+    case 0xF444: c.inc_zp(0xFB); return 0xF446;
+    case 0xF446: c.lda_zp(0xF8); return 0xF448;
+    case 0xF448: return c.bne(0xF44C,0xF44A);
+    case 0xF44A: c.dec_zp(0xF9); return 0xF44C;
+    case 0xF44C: c.dec_zp(0xF8); return 0xF44E;
+    case 0xF44E: c.lda_zp(0xF8); return 0xF450;
+    case 0xF450: c.ora_zp(0xF9); return 0xF452;
+    case 0xF452: return c.bne(0xF43C,0xF454);
+    case 0xF454: c.cla(); return 0xF455;
+    case 0xF455: return c.rts();
+    case 0xF456: c.lda_imm(0x00); return 0xF458;
+    case 0xF458: c.sta_zp(0xF7); return 0xF45A;
+    case 0xF45A: c.sta_abs(0x0000); return 0xF45D;
+    case 0xF45D: return c.jsr(0xF45D,0xF70E);
+    case 0xF460: c.lda_imm(0x02); return 0xF462;
+    case 0xF462: c.sta_zp(0xF7); return 0xF464;
+    case 0xF464: c.sta_abs(0x0000); return 0xF467;
+    case 0xF467: return c.bsr(0xF467,0xF417);
+    case 0xF469: c.sta_zpi(0xFA); return 0xF46B;
+    case 0xF46B: c.lda_zp(0xFA); return 0xF46D;
+    case 0xF46D: c.eor_imm(0x01); return 0xF46F;
+    case 0xF46F: c.sta_zp(0xFA); return 0xF471;
+    case 0xF471: c.lda_zp(0xF8); return 0xF473;
+    case 0xF473: return c.bne(0xF477,0xF475);
+    case 0xF475: c.dec_zp(0xF9); return 0xF477;
+    case 0xF477: c.dec_zp(0xF8); return 0xF479;
+    case 0xF479: c.lda_zp(0xF8); return 0xF47B;
+    case 0xF47B: c.ora_zp(0xF9); return 0xF47D;
+    case 0xF47D: return c.bne(0xF467,0xF47F);
+    case 0xF47F: c.stz_abs(0x2272); return 0xF482;
+    case 0xF482: c.cla(); return 0xF483;
+    case 0xF483: return c.rts();
+    case 0xF484: c.cmp_imm(0x07); return 0xF486;
+    case 0xF486: return c.bmi(0xF48B,0xF488);
+    case 0xF488: c.lda_imm(0x22); return 0xF48A;
+    case 0xF48A: return c.rts();
+    case 0xF48B: c.tax(); return 0xF48C;
+    case 0xF48C: c.lda_imm(0x01); return 0xF48E;
+    case 0xF48E: c.asl_a(); return 0xF48F;
+    case 0xF48F: c.dex(); return 0xF490;
+    case 0xF490: return c.bne(0xF48E,0xF492);
+    case 0xF492: c.sta_abs(0x228F); return 0xF495;
+    case 0xF495: c.lda_imm(0x43); return 0xF497;
+    case 0xF497: c.sta_abs(0x228E); return 0xF49A;
+    case 0xF49A: c.lda_imm(0x60); return 0xF49C;
+    case 0xF49C: c.sta_abs(0x2290); return 0xF49F;
+    case 0xF49F: return c.jsr(0xF49F,0x228E);
+    case 0xF4A2: c.sta_abs(0x2268); return 0xF4A5;
+    case 0xF4A5: c.lda_zp(0xFA); return 0xF4A7;
+    case 0xF4A7: c.sta_zp(0xFE); return 0xF4A9;
+    case 0xF4A9: c.lda_zp(0xFF); return 0xF4AB;
+    case 0xF4AB: c.asl_a(); return 0xF4AC;
+    case 0xF4AC: c.asl_a(); return 0xF4AD;
+    case 0xF4AD: c.asl_a(); return 0xF4AE;
+    case 0xF4AE: c.asl_a(); return 0xF4AF;
+    case 0xF4AF: c.asl_a(); return 0xF4B0;
+    case 0xF4B0: c.sta_zp(0xFB); return 0xF4B2;
+    case 0xF4B2: c.stz_zp(0xFA); return 0xF4B4;
+    case 0xF4B4: c.lda_imm(0x53); return 0xF4B6;
+    case 0xF4B6: c.sta_abs(0x228E); return 0xF4B9;
+    case 0xF4B9: c.lda_zp(0xFE); return 0xF4BB;
+    case 0xF4BB: return c.jsr(0xF4BB,0x228E);
+    case 0xF4BE: c.ldx_imm(0x20); return 0xF4C0;
+    case 0xF4C0: c.cly(); return 0xF4C1;
+    case 0xF4C1: return c.jsr(0xF4C1,0xF417);
+    case 0xF4C4: c.sta_zpi(0xFA); return 0xF4C6;
+    case 0xF4C6: c.inc_zp(0xFA); return 0xF4C8;
+    case 0xF4C8: return c.bne(0xF4CC,0xF4CA);
+    case 0xF4CA: c.inc_zp(0xFB); return 0xF4CC;
+    case 0xF4CC: c.lda_zp(0xF8); return 0xF4CE;
+    case 0xF4CE: return c.bne(0xF4D2,0xF4D0);
+    case 0xF4D0: c.dec_zp(0xF9); return 0xF4D2;
+    case 0xF4D2: c.dec_zp(0xF8); return 0xF4D4;
+    case 0xF4D4: c.lda_zp(0xF8); return 0xF4D6;
+    case 0xF4D6: c.ora_zp(0xF9); return 0xF4D8;
+    case 0xF4D8: return c.beq(0xF4E4,0xF4DA);
+    case 0xF4DA: c.dey(); return 0xF4DB;
+    case 0xF4DB: return c.bne(0xF4C1,0xF4DD);
+    case 0xF4DD: c.dex(); return 0xF4DE;
+    case 0xF4DE: return c.bne(0xF4C1,0xF4E0);
+    case 0xF4E0: c.inc_zp(0xFE); return 0xF4E2;
+    case 0xF4E2: return c.bra(0xF4A9);
+    case 0xF4E4: c.lda_imm(0x53); return 0xF4E6;
+    case 0xF4E6: c.sta_abs(0x228E); return 0xF4E9;
+    case 0xF4E9: c.lda_abs(0x2268); return 0xF4EC;
+    case 0xF4EC: return c.jsr(0xF4EC,0x228E);
+    case 0xF4EF: c.cla(); return 0xF4F0;
+    case 0xF4F0: return c.rts();
+    case 0xF6F4: c.lda_abs(0x180C); return 0xF6F7;
+    case 0xF6F7: c.and_imm(0x01); return 0xF6F9;
+    case 0xF6F9: return c.bne(0xF700,0xF6FB);
+    case 0xF6FB: c.lda_abs(0x1803); return 0xF6FE;
+    case 0xF6FE: c.and_imm(0x04); return 0xF700;
+    case 0xF700: c.tax(); return 0xF701;
+    case 0xF701: c.lda_abs(0x180D); return 0xF704;
+    case 0xF704: c.and_imm(0x20); return 0xF706;
+    case 0xF706: return c.bne(0xF70D,0xF708);
+    case 0xF708: c.lda_abs(0x180C); return 0xF70B;
+    case 0xF70B: c.and_imm(0x08); return 0xF70D;
+    case 0xF70D: return c.rts();
+    case 0xF70E: return c.jsr(0xF70E,0xF350);
+    case 0xF711: c.lda_imm(0x02); return 0xF713;
+    case 0xF713: c.sta_zp(0xFA); return 0xF715;
+    case 0xF715: c.stz_zp(0xFB); return 0xF717;
+    case 0xF717: return c.rts();
+    case 0xF718: c.lda_imm(0x08); return 0xF71A;
+    case 0xF71A: c.tsb_abs(0x180D); return 0xF71D;
+    case 0xF71D: c.lda_abs(0x180A); return 0xF720;
+    case 0xF720: c.lda_imm(0x05); return 0xF722;
+    case 0xF722: c.dea(); return 0xF723;
+    case 0xF723: return c.bne(0xF722,0xF725);
+    case 0xF725: c.lda_imm(0x08); return 0xF727;
+    case 0xF727: return c.bra(0xF73E);
+    case 0xF73E: c.trb_abs(0x180D); return 0xF741;
+    case 0xF741: return c.rts();
+    case 0xF742: c.stx_abs(0x1808); return 0xF745;
+    case 0xF745: c.sty_abs(0x1809); return 0xF748;
+    case 0xF748: return c.rts();
+    case 0x228E: return c.stub_mpr();
+    case 0x2290: return c.stub_return();
+    }
+    throw Fault("ad_read reached a card PC it does not model");
+}
+
 bool comparable(const FirmwareAccess& access) {
     return access.write || access.fixed_vdc || (access.physical>>13)==0xFF; // RAM/ROM reads have no effect
 }
@@ -899,21 +1158,55 @@ std::optional<FirmwareService> firmware_service_named(std::string_view name) {
 }
 bool FirmwareServices::any() const {return std::any_of(enabled_.begin(),enabled_.end(),[](bool on){return on;});}
 std::optional<FirmwareService> FirmwareServices::entered(const Cpu& s) const {
-    if(s.mpr[7]!=0 || (s.pc>>8)!=0xE0)return std::nullopt;
+    if(s.mpr[7]!=0)return std::nullopt;
+    for(const auto& suspension:suspensions_)
+        if(suspension.pc==s.pc && suspension.sp==s.sp && enabled(suspension.service))return suspension.service;
+    if((s.pc>>8)!=0xE0)return std::nullopt;
     for(unsigned i=0;i<firmware_service_count;++i)
         if(enabled_[i] && table[i].entry==s.pc)return static_cast<FirmwareService>(i);
     return std::nullopt;
 }
+namespace {
+// The card-PC step function of a resumable service, or nullptr.
+Card::Next (*resumable_step(FirmwareService service))(Card&,std::uint16_t) {
+    switch(service) {
+    case FirmwareService::ad_read: return ad_read_step;
+    default: return nullptr;
+    }
+}
+}
 void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     if(!enabled(service))throw Fault("firmware service is not enabled");
-    if(s.pc!=firmware_service_info(service).entry || s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
-    require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u ||
-                  service==FirmwareService::ex_sprput || service==FirmwareService::ex_scrmod ||
-                  service==FirmwareService::ma_div16u || service==FirmwareService::bm_free ||
-                  service==FirmwareService::bm_read || service==FirmwareService::bm_write ||
-                  service==FirmwareService::bm_files);
+    if(s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
+    const auto resumed=std::find_if(suspensions_.begin(),suspensions_.end(),[&](const FirmwareSuspension& suspension) {
+        return suspension.service==service && suspension.pc==s.pc && suspension.sp==s.sp;
+    });
+    if(resumed==suspensions_.end()) {
+        if(s.pc!=firmware_service_info(service).entry)throw Fault("firmware service entered at another identity");
+        require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u ||
+                      service==FirmwareService::ex_sprput || service==FirmwareService::ex_scrmod ||
+                      service==FirmwareService::ma_div16u || service==FirmwareService::bm_free ||
+                      service==FirmwareService::bm_read || service==FirmwareService::bm_write ||
+                      service==FirmwareService::bm_files);
+    }
     bus.begin_instruction(s);
     Routine routine{bus,s};
+    if(const auto step=resumable_step(service)) {
+        routine.resumable=true;
+        Card card(routine);
+        if(resumed!=suspensions_.end()) {card.depth=resumed->depth;suspensions_.erase(resumed);}
+        else ++calls_[index(service)];
+        const bool returned=run_card(card,s.pc,step);
+        s.p&=static_cast<std::uint8_t>(~T);
+        if(!returned) {  // Stopped for an interrupt: retire_service takes it at this card PC.
+            if(suspensions_.size()==16)suspensions_.erase(suspensions_.begin());  // A handler that never returned.
+            suspensions_.push_back({service,s.pc,s.sp,static_cast<std::uint8_t>(card.depth)});
+            ++suspended_;
+        }
+        bus.retire_service(s,0);
+        return;
+    }
+    if(resumed!=suspensions_.end())throw Fault("a non-resumable firmware service has a suspension");
     switch(service) {
     case FirmwareService::ex_getver: getver(routine);break;
     case FirmwareService::ex_setvec: setvec(routine);break;
@@ -939,6 +1232,7 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::cd_fade: cd_fade(routine);break;
     case FirmwareService::ad_stop: ad_stop(routine);break;
     case FirmwareService::ad_stat: ad_stat(routine);break;
+    case FirmwareService::ad_read: throw Fault("resumable firmware service reached the single-run path");
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];
@@ -950,7 +1244,8 @@ std::string FirmwareServices::status_json() const {
     for(unsigned i=0;i<firmware_service_count;++i) if(enabled_[i]) {
         json<<(first?"":",")<<'"'<<table[i].name<<"\":"<<calls_[i];first=false;
     }
-    json<<"}}";return json.str();
+    // Interrupts taken inside resumable routines, and those whose RTI has not come back yet.
+    json<<"},\"suspended\":"<<suspended_<<",\"open_suspensions\":"<<suspensions_.size()<<'}';return json.str();
 }
 
 FirmwareVerifier::~FirmwareVerifier() {if(active_)detach_firmware_log();}
@@ -983,8 +1278,12 @@ std::optional<FirmwareComparison> FirmwareVerifier::after(Bus& bus,Cpu& s) {
         const auto real_end=encode_checkpoint(bus,s);
         restore_checkpoint(bus,s,state.start);
         attach_firmware_log(bus,s,&c.replaced_accesses);
+        // A replacement that stops for an interrupt here is a mismatch; its
+        // suspension never outlives the comparison.
+        const auto suspensions=services_.suspensions().size();
         try {services_.replace(c.service,bus,s);}
-        catch(...) {detach_firmware_log();restore_checkpoint(bus,s,real_end);active_.reset();throw;}
+        catch(...) {services_.drop_suspensions(suspensions);detach_firmware_log();restore_checkpoint(bus,s,real_end);active_.reset();throw;}
+        services_.drop_suspensions(suspensions);
         detach_firmware_log();
         c.replaced=s;
         restore_checkpoint(bus,s,real_end);

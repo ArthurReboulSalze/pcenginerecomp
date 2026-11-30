@@ -25,14 +25,17 @@ std::uint8_t Bus::irq_requests() const {
 void Bus::sample_interrupt(Cpu& cpu) {
     if(irq.enabled) cpu.irq_sampled=static_cast<std::uint8_t>((cpu.p&I) ? 0:irq_requests()&~irq.mask);
 }
-void Bus::service_interrupt(Cpu& cpu) {
-    if(!irq.enabled) return;
+unsigned Bus::interrupt_vector(const Cpu& cpu) const {
+    if(!irq.enabled) return 0;
     const auto pending=cpu.irq_sampled;
-    unsigned vector=0;
-    if(recorder_profile==RecorderProfile::pcehawk_2_3_1 && (pending&2)) vector=0xFFF8;
-    else if((pending&4) && (irq_requests()&4)) vector=0xFFFA;
-    else if(pending&2) vector=0xFFF8;
-    else if(pending&1) vector=0xFFF6;
+    if(recorder_profile==RecorderProfile::pcehawk_2_3_1 && (pending&2)) return 0xFFF8;
+    if((pending&4) && (irq_requests()&4)) return 0xFFFA;
+    if(pending&2) return 0xFFF8;
+    if(pending&1) return 0xFFF6;
+    return 0;
+}
+void Bus::service_interrupt(Cpu& cpu) {
+    const auto vector=interrupt_vector(cpu);
     if(!vector) return;
     if(recorder_profile==RecorderProfile::pcehawk_2_3_1) {
         // Old Execute accounts its eight entry cycles after the first handler

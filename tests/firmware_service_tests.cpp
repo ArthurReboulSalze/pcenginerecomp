@@ -210,6 +210,47 @@ void set_args(pce::Bus& b,unsigned ax,unsigned bx,unsigned cx,unsigned dx) {
     for(unsigned i=0;i<4;++i) {(*b.bytes)[0x1F00F8+2*i]=std::uint8_t(args[i]);(*b.bytes)[0x1F00F9+2*i]=std::uint8_t(args[i]>>8);}
 }
 unsigned word(pce::Bus& b,unsigned address) {return ram(b,address)|ram(b,address+1)<<8;}
+// ad_read is resumable: a timer IRQ due inside it is taken at that card
+// instruction (the authored handler at $3000 acknowledges and RTIs), and the
+// routine continues where it stopped, ending with the same bytes as a run
+// without interrupts.
+void resumable_ad_read() {
+    const auto device=[] {
+        auto bus=machine();bus->kind[0xFF]=pce::BankKind::io;bus->enable_cd_control();bus->enable_adpcm();
+        bus->enable_interrupts();
+        for(unsigned i=0;i<200;++i)bus->adpcm.ram[0x100+i]=static_cast<std::uint8_t>(i*5+1);
+        const std::uint8_t vectors[]={0x00,0x30};  // Timer vector $FFFA -> $3000 (card bank 0, authored).
+        bus->load(0x1FFA,vectors,2);
+        const std::uint8_t handler[]={0x8D,0x03,0x14,0x40};  // STA $1403 (acknowledge), RTI
+        bus->load(0x1F1000,handler,4);
+        return bus;
+    };
+    const auto args=[](pce::Bus& b) {set_args(b,200,0x2400,0x0100,0x0000);};  // 200 bytes, to RAM $2400
+    std::vector<std::uint8_t> expected;
+    {
+        auto bus=device();auto& b=*bus;auto services=all();args(b);
+        const auto r=run(b,services,called(0xE036));
+        require(r.exit.a==0 && services.suspended()==0,"ad_read without interrupts differs");
+        for(unsigned i=0;i<200;++i)expected.push_back(ram(b,0x2400+i));
+        for(unsigned i=0;i<200;++i)require(expected[i]==static_cast<std::uint8_t>(i*5+1),"ad_read bytes differ");
+    }
+    auto bus=device();auto& b=*bus;auto services=all();args(b);
+    auto s=called(0xE036);caller(b,s);const auto entry_sp=s.sp;
+    b.write(s,0x0C00,0x01);b.write(s,0x0C01,0x01);b.write(s,0x1402,0x03);  // Timer every 2 counts, timer IRQ only.
+    b.firmware=&services;
+    unsigned steps=0;
+    while(s.pc!=0x4003) {
+        require(++steps<100000,"interrupted ad_read never returned");
+        require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"interrupted ad_read step failed");
+        if(s.pc==0x3000)require(services.suspensions().size()==1 && (services.suspensions()[0].pc>>8)>=0xF4,
+                                "interrupt did not stop ad_read at one of its card instructions");
+    }
+    b.firmware=nullptr;
+    require(s.sp==entry_sp+2 && s.a==0 && services.calls(pce::FirmwareService::ad_read)==1,"interrupted ad_read did not return once");
+    require(services.suspended()>=2 && services.suspensions().empty() && s.irq_entries==services.suspended(),
+            "interrupts were not taken inside ad_read, or a suspension stayed open");
+    for(unsigned i=0;i<200;++i)require(ram(b,0x2400+i)==expected[i],"interrupted ad_read bytes differ");
+}
 // CD/ADPCM routines that never wait on the drive. Cycles from the instruction
 // table: TRB abs 7, and Z after TRB is the result's (the HuC6280 rule).
 void cd_adpcm_status() {
@@ -485,7 +526,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

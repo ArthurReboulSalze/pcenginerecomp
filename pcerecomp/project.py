@@ -31,7 +31,7 @@ FIRMWARE_SERVICES = ("ex_getver", "ex_setvec", "ex_bgoff", "ex_spron", "ex_dspon
                      "ex_irqon", "ex_setrcr", "ex_setred", "ex_setwrt", "ex_sprdma", "ex_satclr", "ex_sprput",
                      "ex_scrmod", "ex_colorcmd", "ma_div16u", "ex_joysns",
                      "bm_free", "bm_read", "bm_write", "bm_files",
-                     "cd_fade", "ad_stop", "ad_stat", "ad_read", "cd_read", "ad_trans", "ad_cplay", "cd_base", "cd_play", "ex_vsync", "irq_vdc", "irq_timer", "irq_cd")
+                     "cd_fade", "ad_stop", "ad_stat", "ad_read", "cd_read", "ad_trans", "ad_cplay", "cd_base", "cd_play", "ex_vsync", "irq_vdc", "irq_timer", "irq_cd", "psg_bios", "ex_getfnt")
 FIRMWARE_CARDS = ("super-3.0",)
 
 

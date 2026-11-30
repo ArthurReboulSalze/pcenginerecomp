@@ -139,8 +139,23 @@ with every interrupt source unmasked and the timer at reload 16, the real and
 replaced runs took 132,253 interrupts (VDC, timer and CD) and stop at the same
 tick in identical host state. 1,599 VDC handler entries matched call by call; the
 timer handler enables interrupts before calling the PSG driver, so its entries
-are nested-interrupted and covered by the end state. The PSG driver itself
-(card bank 2, reached by call-out) is the next milestone.
+are nested-interrupted and covered by the end state. 
+
+`psg_bios` and the card's bank-2 PSG driver complete the handlers' last
+call-out (44 services; 1,600 bank-0, 65 bank-1 and 2,613 bank-2 instructions).
+The private driver filled two banks with deterministic pseudo-random song data,
+registered them through `psg_bios` (init, on, bank, track, the wave/envelope
+tables, tempo), and played, stopped, faded and resumed songs while the timer
+drove the driver. All 21 comparable `psg_bios` calls matched call by call, and
+the replace run (257 interrupts, no call-outs left) ends in the identical final
+host state, including 2,387 PSG register writes.
+
+`ex_getfnt` (45 services, 218 more card instructions) completes every System
+Card routine Ys III calls. Its code maps the card's font banks and copies a
+glyph; only the glyph bytes are card ROM data, which #129 supplies from the
+player's own BIOS at build time. 48 driver calls (Shift-JIS digits, Latin, the ideographic space
+and kanji in both byte orders and both sizes, plus invalid codes) all
+matched call by call, and replace mode ends in the identical host state.
 
 ## Native Ninja Spirit TAS replay under the recorder profile
 

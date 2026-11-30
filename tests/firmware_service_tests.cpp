@@ -223,6 +223,36 @@ struct AuthoredDisc final:pce::SectorProvider {
         pce::Sector sector{};for(unsigned i=0;i<sector.size();++i)sector[i]=byte(lba,i);return sector;
     }
 };
+// ex_getfnt ($F13D) rejects a code outside Shift-JIS before touching any font
+// bank: A = 1, nothing written, the MPRs as they were.
+void getfnt_rejects() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    (*b.bytes)[0x1F00F8]=0xFF;(*b.bytes)[0x1F00F9]=0xFF;(*b.bytes)[0x1F00FA]=0x00;(*b.bytes)[0x1F00FB]=0x24;
+    (*b.bytes)[0x1F0400]=0x77;
+    auto s=called(0xE060);
+    const auto r=run(b,services,s);
+    require(r.exit.a==1 && r.exit.mpr==s.mpr && ram(b,0x2400)==0x77,"ex_getfnt did not reject an invalid code");
+}
+// psg_bios ($FE25): saves X/Y and MPR6, maps card bank 2, dispatches _dh < 21
+// through its 21-entry table into the bank-2 driver, and restores them. An
+// out-of-range function returns _dh in A without dispatching.
+void psg_dispatch() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    b.kind[0xFF]=pce::BankKind::io;b.enable_psg();b.enable_interrupts();  // psg_off stops the timer.
+    pce::Cpu clock;
+    const auto call=[&](std::uint8_t function,std::uint8_t al) {
+        (*b.bytes)[0x1F00F8]=al;(*b.bytes)[0x1F00FF]=function;
+        auto s=called(0xE0D8);s.x=0x5A;s.y=0xA5;s.ticks=clock.ticks;s.cycles=clock.cycles;
+        const auto r=run(b,services,s);clock=r.exit;return r;
+    };
+    const auto out=call(0x15,0);
+    require(out.exit.a==0x15 && out.exit.x==0x5A && out.exit.y==0xA5 && out.exit.mpr[6]==0x07,
+            "psg_bios out-of-range function differs");
+    const auto off=call(0x01,0);  // psg_off, in card bank 2.
+    require(off.exit.x==0x5A && off.exit.y==0xA5 && off.exit.mpr[6]==0x07 && off.exit.mpr_latch==0x07,
+            "psg_bios did not restore X, Y and MPR6 around the bank-2 driver");
+    require(services.calls(pce::FirmwareService::psg_bios)==2,"psg_bios calls were not replaced");
+}
 // The card's timer handler ($E6CC): acknowledge, then (not re-entered, $E6 = 0)
 // CLI and, with the PSG driver off ($E7 != 0), clear $E6 and RTI. With $F5 bit 2
 // the game's own timer handler at ($2204) takes the whole interrupt instead: a
@@ -632,7 +662,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

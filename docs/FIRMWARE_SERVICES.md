@@ -114,6 +114,8 @@ earlier buttons before the replacement runs.
 | `$E889` | `irq_vdc` | The card's VDC interrupt handler (vector `$FFF8`): VBlank (frame counter, CR/scroll, colour command, joypads, the game's VSync hook) and raster (scroll, the game's raster hook), ended by `RTI`. Resumable; calls out to game hooks |
 | `$E6CC` | `irq_timer` | The card's timer handler (vector `$FFFA`): acknowledge, then once at a time `CLI` and the PSG driver when `$E7` = 0; `$F5` bit 2 hands the interrupt to the game at `($2204)`. Resumable |
 | `$E74F` | `irq_cd` | The card's CD/ADPCM handler (vector `$FFF6`): drive and ADPCM interrupt sources for the CD routines' transfers and `ad_cplay` streaming; `$F5` bit 0 hands it to the game at `($2200)`. Resumable |
+| `$E0D8` | `psg_bios` | The card's PSG driver interface, function `_dh` < 21 (on/off, init, bank, track, wave/envelope tables, tempo, play, status, stop, volume, fade) through its dispatch table into card bank 2; X, Y and MPR6 kept. Resumable |
+| `$E060` | `ex_getfnt` | The glyph of Shift-JIS code `_ax` (16x16, or 12x12 with `_dh` bit 0) into `_bx`, read from the card's font banks mapped at MPR3/4 or MPR5/6; a code outside the font returns A = 1. The glyph bytes are card ROM data (#129). Resumable |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -147,6 +149,13 @@ card, `bm_read` and `bm_write` treat a zero length as 65,536 bytes.
 
 ### Resumable routines
 
+The table covers card bank 0 and, at `$C000-$DFFF`, the bank at MPR6: bank 1
+for `cd_base`'s BCD conversion and bank 2 for the PSG driver, each a separate
+table that refuses any other bank. The card's `JMP ($xxxx,X)` dispatches use
+constant copies of its three tables (`psg_bios`'s 21 functions and the driver's
+48 command bytes `$D0-$FF`, twice), bounded as the dispatch code bounds them; an
+index outside a table stops.
+
 A routine that waits with interrupts enabled cannot defer its interrupts to the
 return: a CD or ADPCM wait can span frames, and the game's VSync handler must
 run on time. A resumable replacement is written as one case per card
@@ -163,8 +172,8 @@ A call to code the table does not model *calls out*: the CPU goes to that
 code with the return address on the stack, and a suspension resumes the
 routine when it returns. That is how the VDC handler runs the game's hooks
 (`JMP ($2208)`, `($220A)`; `$2202` replaces the whole handler and returns by
-its own `RTI`), and how it reaches the card's PSG driver when `$E7` = 1 (real
-card code until the PSG milestone). The status and final report count
+its own `RTI`), while the card's own PSG driver (bank 2, entered from `psg_bios` and from the
+timer or VDC handler) is part of the table. The status and final report count
 `called_out`. An interrupt handler service (`irq_vdc`) is entered at its
 vector target and ends with `RTI`, which restores the flags including T.
 

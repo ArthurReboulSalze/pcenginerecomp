@@ -175,6 +175,15 @@ state at the same tick as the card's own run; other card data, a damaged file
 and an existing output are refused. The Ys III consumer's descriptor is the
 first real card-data boot.
 
+Saves on a card-data boot: `--bram` now loads after the boot state is restored.
+Before this, the restore overwrote a loaded save with the BRAM captured at
+handoff, and an authored test showed the save coming back blank. A capture
+refuses `--bram`, so a boot state never carries a save. Persistent save sessions
+accept a card-data boot under the save identity of its BIOS build, so existing
+saves carry over without migration. The real card's boot to its title screen
+does not depend on BRAM contents. The IPL path after Run awaits the consumer's
+comparison with a real save.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

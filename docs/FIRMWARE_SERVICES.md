@@ -236,9 +236,35 @@ to the game, and start every later run from there on card data:
    ordinary checkpoint restore does, takes the ROM bytes and card-bank layout
    from the card data, and refuses a file that stores ROM bytes.
 
-Declared native boot sources, source sets and BRAM persistence still assume a
-System Card reset boot and refuse a card-data boot explicitly; the consumer
-moving to a card-data boot is what settles them.
+**Saves.** BRAM is device memory, so it is part of the boot state. The capture
+refuses `--bram`, which means a boot state never carries a player's save: it
+holds the BRAM the card left at handoff, starting from blank. On a card-data
+boot, `--bram` is loaded after the restore and replaces that BRAM, as if the
+save had been in BRAM from power-on. `--bram-out` exports it as usual. Every
+`bm_*` routine is replaced, so BRAM input and output never need card code.
+
+Persistent save sessions (`run(..., save_root=, save_namespace=,
+save_contract=)`) accept a card-data boot. Its save identity is the identity of
+the BIOS build it was captured from:
+
+- the boot is `system-card-reset`/`super`;
+- the BIOS digest is read from the boot state's verified header;
+- the disc and TOC are the descriptor's own.
+
+So existing saves carry over between the BIOS build and the card-data build
+without migration. The identity is refused in three cases: the boot state is
+damaged, its card-data digest is not the descriptor's card data, or it was
+captured with another disc.
+
+Evidence that loading the save after the restore is faithful: the real Super
+System Card 3.0 boots to its title screen with identical CPU state, frame and
+untouched BRAM whether BRAM is blank, formatted or holds a save. That run does
+not cover the disc's IPL path after Run is pressed; a consumer's BIOS-versus-
+card-data comparison with a real save covers that.
+
+Declared native boot sources and source sets still assume a System Card reset
+boot and refuse a card-data boot explicitly; the consumer moving to a
+card-data boot is what settles them.
 
 Evidence: every private probe driver ran twice in replace mode, with the BIOS
 and with the card data. The seven that use only replaced routines end in

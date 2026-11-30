@@ -1,4 +1,5 @@
 """Opt-in System Card routine replacement admission; authored files only."""
+import hashlib
 from pathlib import Path
 import re
 import unittest
@@ -7,6 +8,19 @@ from pcerecomp import card_data, project
 import test_project as fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def authored_boot_state(bios_sha256, card_data_sha256, disc_sha256=''):
+    """PCEBOOT1 v1 as runtime/src/boot_state.cpp writes it, with an authored core."""
+    body = bytearray(b'PCEBOOT1') + (1).to_bytes(4, 'little')
+    for text in (bios_sha256, card_data_sha256, disc_sha256):
+        body += len(text).to_bytes(2, 'little') + text.encode()
+    core = b'authored core'
+    body += (0x4000).to_bytes(2, 'little') + bytes(range(8)) + (1234).to_bytes(8, 'little')
+    body += len(core).to_bytes(8, 'little') + core
+    return bytes(body) + hashlib.sha256(body).hexdigest().encode()
+
+
 SECTION = '\n[firmware_services]\ncard = "super-3.0"\nservices = ["ma_mul8u", "ex_dspon"]\n'
 
 
@@ -126,6 +140,43 @@ class FirmwareServiceAdmissionTests(unittest.TestCase):
                 self.descriptor.write_text(text)
                 with self.assertRaises(ValueError):
                     self.verify()
+
+    def test_a_card_data_boot_keeps_the_save_identity_of_its_bios_build(self):
+        disc = self.root/'authored.iso'
+        disc.write_bytes(bytes(range(256))*64)
+        def entry(table, path, digest):
+            return f'\n[{table}]\npath = "{path}"\nsha256 = "{digest}"\n'
+
+        disc_entry = entry('disc', 'authored.iso', project.sha256(disc))
+        self.descriptor.write_text(self.declared + disc_entry)
+        bios_build = project.save_identity(self.verify(), 'c'*64)
+        data = self.root/'card-data.bin'
+        data.write_bytes(bytes(card_data.CARD_DATA_SIZE))
+        prefix = self.plain.split('\n[bios]\n', 1)[0].replace('mode = "system-card-reset"', 'mode = "card-data-boot"')
+        card_boot = (prefix + entry('boot_state', 'boot.pceboot', '{boot}')
+                     + entry('card_data', 'card-data.bin', project.sha256(data)) + disc_entry + SECTION)
+        bios_sha = project.sha256(self.root/'authored.pce')
+
+        def identity(name, *digests):
+            state = self.root/name
+            state.write_bytes(authored_boot_state(*digests))
+            self.descriptor.write_text(card_boot.replace('boot.pceboot', name).replace('{boot}', project.sha256(state)))
+            return project.save_identity(self.verify(), 'c'*64)
+
+        self.assertEqual(identity('same.pceboot', bios_sha, project.sha256(data), project.sha256(disc)), bios_build)
+        self.assertNotEqual(identity('other.pceboot', 'b'*64, project.sha256(data), project.sha256(disc)), bios_build)
+        for name, digests in (('data.pceboot', (bios_sha, 'd'*64, project.sha256(disc))),     # other card data
+                              ('disc.pceboot', (bios_sha, project.sha256(data), 'e'*64)),     # other disc
+                              ('nodisc.pceboot', (bios_sha, project.sha256(data)))):          # captured discless
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                identity(name, *digests)
+        damaged = bytearray(authored_boot_state(bios_sha, project.sha256(data), project.sha256(disc)))
+        damaged[20] ^= 1
+        (self.root/'damaged.pceboot').write_bytes(damaged)
+        self.descriptor.write_text(card_boot.replace('boot.pceboot', 'damaged.pceboot')
+                                   .replace('{boot}', project.sha256(self.root/'damaged.pceboot')))
+        with self.assertRaises(ValueError):
+            project.save_identity(self.verify(), 'c'*64)
 
     def test_services_exclude_observers_that_assume_unreplaced_execution(self):
         declared = self.verify()

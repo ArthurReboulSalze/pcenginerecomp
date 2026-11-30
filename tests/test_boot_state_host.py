@@ -63,6 +63,23 @@ class BootStateHostTests(unittest.TestCase):
             self.assertEqual(from_state[key], from_card[key], key)
         self.assertEqual(from_state['boot']['mode'], 'card-data-boot')
 
+    def test_a_loaded_save_replaces_the_boot_states_bram(self):
+        boot = self.root/'boot.pceboot'
+        code, _, err = self.run_host('--system-card-reset', 'super', str(self.card), '1000000', TICKS, 'hybrid',
+                                     '--boot-state-out', str(boot))
+        self.assertEqual(code, 0, err)
+        save = self.root/'save.bin'
+        save.write_bytes(b'HUBM\x00\x88\x10\x80' + bytes(range(256))*7 + bytes(248))
+        out = self.root/'out.bin'
+        code, report, err = self.run_host('--card-data-boot', str(boot), str(self.data), '1000000', TICKS, 'hybrid',
+                                          '--bram', str(save), '--bram-out', str(out))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out.read_bytes(), save.read_bytes())  # Not the blank BRAM captured at handoff.
+        code, _, err = self.run_host('--system-card-reset', 'super', str(self.card), '1000000', TICKS, 'hybrid',
+                                     '--bram', str(save), '--boot-state-out', str(self.root/'with-save.pceboot'))
+        self.assertNotEqual(code, 0); self.assertIn('must not carry a save', err)
+        self.assertFalse((self.root/'with-save.pceboot').exists())
+
     def test_a_boot_state_is_refused_with_other_card_data_or_a_damaged_file(self):
         boot = self.root/'boot.pceboot'
         self.run_host('--system-card-reset', 'super', str(self.card), '1000000', TICKS, 'hybrid', '--boot-state-out', str(boot))

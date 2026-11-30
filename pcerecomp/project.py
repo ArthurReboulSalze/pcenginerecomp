@@ -1660,11 +1660,25 @@ def save_identity(project, contract: str) -> str:
     if "bram" in project["files"]:
         raise ValueError("Persistent sessions cannot also use a descriptor BRAM seed")
     boot = project["config"].get("boot")
-    if boot is None or boot.get("mode") != "system-card-reset":
-        raise ValueError("Consumer persistence requires explicit System Card reset boot")
+    media = {key: value for key, value in project["identities"].items()
+             if key in {"bios", "disc", "toc"} or key.startswith("disc_component:")}
+    if boot is not None and boot.get("mode") == "card-data-boot":
+        # Same machine and media as the BIOS build the boot state was captured
+        # from, so the same identity: saves carry over between the two builds.
+        from .boot_state import read_header
+        header = read_header(project["files"]["boot_state"])
+        if header.card_data_sha256 != project["identities"]["card_data"]:
+            raise ValueError("card_data is not the one the boot state's BIOS gives")
+        disc = project["config"].get("disc")
+        declared = disc["sha256"].lower() if isinstance(disc, dict) else ""
+        if header.disc_sha256 != declared:
+            raise ValueError("boot state was captured with another disc")
+        boot = {"mode": "system-card-reset", "profile": boot["profile"]}
+        media["bios"] = header.bios_sha256
+    elif boot is None or boot.get("mode") != "system-card-reset":
+        raise ValueError("Consumer persistence requires a System Card reset boot or a card-data boot")
     binding = {"schema": 1, "kind": "pce-bram-compatibility", "contract": contract,
-               "boot": boot, "media": {key: value for key, value in project["identities"].items()
-                       if key in {"bios", "disc", "toc"} or key.startswith("disc_component:")}}
+               "boot": boot, "media": media}
     return hashlib.sha256(json.dumps(binding, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 

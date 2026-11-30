@@ -29,6 +29,7 @@
 #include <chrono>
 #include <thread>
 #include <map>
+#include <optional>
 #include <random>
 #include <iomanip>
 #ifdef _WIN32
@@ -898,12 +899,13 @@ int main(int argc, char** argv) {
         }
         if(cd_subchannel) bus.cd.set_subchannel_profile(std::string(cd_subchannel)=="captured-q" ?
             pce::CdSubchannelProfile::captured_q:pce::CdSubchannelProfile::synthesized);
+        std::optional<std::array<std::uint8_t,2048>> initial_bram;
         if(bram_path) {
             const auto path=std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(bram_path)));
             std::ifstream bram(path,std::ios::binary|std::ios::ate);
             if(!bram) throw pce::Fault("cannot open initial BRAM image");
             if(bram.tellg()!=2048) throw pce::Fault("initial BRAM image must be exactly 2048 raw bytes");
-            std::array<std::uint8_t,2048> initial{};
+            auto& initial=initial_bram.emplace();
             bram.seekg(0); bram.read(reinterpret_cast<char*>(initial.data()),static_cast<std::streamsize>(initial.size()));
             if(!bram) throw pce::Fault("short initial BRAM image read");
             if(bram.peek()!=std::ifstream::traits_type::eof()) throw pce::Fault("initial BRAM image changed size while reading");
@@ -931,6 +933,10 @@ int main(int argc, char** argv) {
                 throw pce::Fault("disc is not the one this boot state booted");
             bus.set_recorder_profile(pce::RecorderProfile::hardware);  // Before the restored clocks run.
             pce::restore_boot_state(bus,s,boot.core);
+            // The boot state carries the BRAM the card left at handoff (the
+            // capture refuses --bram, so never a player's save). A loaded save
+            // replaces it, as it would have been in BRAM from power-on.
+            if(initial_bram) bus.load(0xF7u<<13,initial_bram->data(),initial_bram->size());
         } else if(reset_boot) bus.power_on_cpu(s);
         else {
             for(unsigned bank=0x80; bank<=0x87; ++bank) bus.kind[bank]=pce::BankKind::ram;
@@ -999,6 +1005,8 @@ int main(int argc, char** argv) {
             throw pce::Fault("card data replaces --bios in a payload sandbox or a --card-data-boot and requires --firmware-services (no --firmware-verify: there is no card to compare)");
         if(boot_state_out && (card_boot || !system_card_boot || system_card!=pce::SystemCardProfile::super || !bios_path))
             throw pce::Fault("--boot-state-out captures a Super System Card reset boot with its BIOS");
+        if(boot_state_out && bram_path)
+            throw pce::Fault("--boot-state-out captures from blank BRAM; a boot state must not carry a save (load it with --bram on the card-data boot)");
         std::unique_ptr<FirmwareVerifyFile> firmware_log;
         std::unique_ptr<pce::FirmwareVerifier> firmware_verifier;
         if(firmware_verify_path) {

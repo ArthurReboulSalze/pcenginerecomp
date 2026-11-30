@@ -657,7 +657,9 @@ struct DevServer::Impl {
                     ",\"satb\":" + quote(words(state->satb)) +
                     ",\"line_scroll_x\":" + quote(words(state->line_scroll_x)) +
                     ",\"line_scroll_y\":" + quote(words(state->line_scroll_y)) +
-                    ",\"line_displayed\":" + quote(encode_hex(displayed));
+                    ",\"line_displayed\":" + quote(encode_hex(displayed)) +
+                    ",\"vram_changes_displayed\":" + std::to_string(state->vram_changes_displayed) +
+                    ",\"color_changes_displayed\":" + std::to_string(state->color_changes_displayed);
         }
       } else if (cmd == "quit") {
         fields({});

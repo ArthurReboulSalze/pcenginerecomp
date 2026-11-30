@@ -29,6 +29,8 @@ class VideoStateTcpTests(unittest.TestCase):
                 self.assertEqual(state['satb'], words)
                 self.assertEqual(state['palette'][0], 7)  # Blue backdrop written through the VCE.
                 self.assertTrue(any(state['line_displayed']))
+                # The program is idle once set up: every displayed line used the latch.
+                self.assertEqual((state['vram_changes_displayed'], state['color_changes_displayed']), (0, 0))
                 self.assertEqual(len(state['vram_bytes']), 65536)
                 self.assertFalse(client.capture_video_state(False))
                 with self.assertRaises(DevError):

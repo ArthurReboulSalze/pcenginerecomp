@@ -96,9 +96,13 @@ void VideoOutput::begin_line(Vdc& vdc) {
     if(state_back_ && row_<state_back_->line_displayed.size()) {
         state_back_->line_scroll_x[row_]=scroll_x_;state_back_->line_scroll_y[row_]=scroll_y_;
         state_back_->line_displayed[row_]=true;
-        // The SAT this frame's sprites used: the end-of-frame SATB DMA (in VBlank,
-        // before completion) already holds the next frame's table.
-        if(!satb_latched_) {state_back_->satb=vdc.satb;satb_latched_=true;}
+        // What this frame displayed: by completion the VBlank handler and the
+        // end-of-frame SATB DMA already hold the next frame's uploads (#116, #118).
+        if(!latched_) {
+            auto& state=*state_back_;
+            state.satb=vdc.satb;state.vram=*vdc.vram;state.vdc_registers=vdc.reg;
+            vram_mark_=vram_last_=vdc.vram_changes;latched_=colors_pending_=true;
+        }
     }
     ++lines_rendered_;
     if(!burst_ && !guest_fetch) render_scanline_indices(vdc,row_,scroll_x_,scroll_y_,control_,mode_,
@@ -109,6 +113,10 @@ void VideoOutput::pixel(const Vdc& vdc, const Vce& vce) {
     const auto x=x_++;
     if(x>=back_.width) return;
     ++pixels_rendered_;
+    if(colors_pending_) {  // The first dot of the first displayed line.
+        state_back_->palette=vce.palette;state_back_->vce_control=vce.control;
+        color_mark_=color_last_=vce.color_changes;colors_pending_=false;
+    }
     // Burst is a frame-latched signal, not the current CR enable bits. The
     // VCE maps it through border color $100 at this dot. A mid-frame CR=0
     // outside burst continues to use the ordinary transparent index zero.
@@ -117,12 +125,16 @@ void VideoOutput::pixel(const Vdc& vdc, const Vce& vce) {
     const auto offset=(static_cast<std::size_t>(row_)*back_.width+x)*3;
     for(unsigned channel=0;channel<3;++channel) back_.rgb[offset+channel]=rgb[channel];
 }
-void VideoOutput::end_line() {
+void VideoOutput::end_line(const Vdc& vdc, const Vce* palette) {
+    if(active_ && latched_) {
+        vram_last_=vdc.vram_changes;
+        if(palette && !colors_pending_) color_last_=palette->color_changes;
+    }
     active_=false;latch_x_clock_=latch_y_clock_=byr_lsb_write_clock_=-1;
     bxr_written_before_latch_=false;
 }
 void VideoOutput::capture_state(bool on) {
-    if(!on) {state_front_.reset();state_back_.reset();return;}
+    if(!on) {state_front_.reset();state_back_.reset();latched_=colors_pending_=false;return;}
     if(!state_back_) {state_front_=std::make_unique<FrameVideoState>();state_back_=std::make_unique<FrameVideoState>();}
 }
 void VideoOutput::frame_boundary(const Vdc& vdc, const Vce* palette) {
@@ -134,14 +146,17 @@ void VideoOutput::frame_boundary(const Vdc& vdc, const Vce* palette) {
     std::swap(front_,back_);
     ++sequence_;completed_ticks_=vdc.raster.master_ticks;
     if(state_back_) {
-        // VRAM, palette, registers and SAT as the frame completed; its lines
-        // already recorded their own scroll while they were displayed.
+        // Its lines already recorded their own scroll while they were displayed.
         auto& state=*state_back_;
-        state.valid=true;state.sequence=sequence_;state.vram=*vdc.vram;state.vdc_registers=vdc.reg;
-        if(!satb_latched_)state.satb=vdc.satb;  // No displayed line: the completion value.
-        if(palette) {state.palette=palette->palette;state.vce_control=palette->control;}
+        state.valid=true;state.sequence=sequence_;
+        state.vram_changes_displayed=latched_ ? vram_last_-vram_mark_:0;
+        state.color_changes_displayed=latched_ && !colors_pending_ ? color_last_-color_mark_:0;
+        if(!latched_) {  // No displayed line: the completion values.
+            state.satb=vdc.satb;state.vram=*vdc.vram;state.vdc_registers=vdc.reg;
+        }
+        if(palette && (!latched_ || colors_pending_)) {state.palette=palette->palette;state.vce_control=palette->control;}
         std::swap(state_front_,state_back_);
-        state_back_->line_displayed.fill(false);satb_latched_=false;
+        state_back_->line_displayed.fill(false);latched_=colors_pending_=false;
     }
     prepare_frame(vdc);
 }

@@ -20,14 +20,20 @@ std::uint8_t Vce::read(unsigned port) {
 void Vce::write(unsigned port, std::uint8_t value) {
     ++writes;
     switch(port&7) {
-    case 0: control=value; break;
+    case 0: color_changes+=control!=value;control=value; break;
     case 2: address=(address&256)|value; break;
     case 3: address=(address&255)|((value&1)<<8); break;
-    case 4: palette[address]=(palette[address]&256)|value; break;
-    case 5:
-        palette[address]=(palette[address]&255)|((value&1)<<8);
+    case 4: {
+        const auto color=static_cast<std::uint16_t>((palette[address]&256)|value);
+        color_changes+=palette[address]!=color;palette[address]=color;
+        break;
+    }
+    case 5: {
+        const auto color=static_cast<std::uint16_t>((palette[address]&255)|((value&1)<<8));
+        color_changes+=palette[address]!=color;palette[address]=color;
         address=(address+1)&511;
         break;
+    }
     default: break; // Documented unused ports.
     }
 }

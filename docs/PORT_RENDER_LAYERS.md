@@ -64,16 +64,29 @@ presented, holding what the VDC and VCE displayed:
 
 | Field | Contents |
 | --- | --- |
-| `vram` | All 32,768 VRAM words at frame completion |
-| `palette`, `vce_control` | The 512 VCE GRB entries and the control byte at completion |
-| `vdc_registers` | All 20 VDC registers at completion (MWR, CR, timing, ...) |
-| `satb` | The VDC's internal sprite table as the frame's first displayed line saw it: the sprites this frame showed. The end-of-frame SATB DMA happens in VBlank and already holds the next frame's table, so a completion copy would be one frame ahead |
+| `vram` | All 32,768 VRAM words as the frame's first displayed line began |
+| `palette`, `vce_control` | The 512 VCE GRB entries and the control byte at that line's first dot |
+| `vdc_registers` | All 20 VDC registers as the first displayed line began (MWR, CR, timing, ...) |
+| `satb` | The VDC's internal sprite table as the first displayed line saw it: the sprites this frame showed |
 | `line_scroll_x`, `line_scroll_y`, `line_displayed` | The BXR/BYR each displayed line actually rendered with |
+| `vram_changes_displayed` | VRAM words changed (CPU or DMA) from the first displayed line through the end of the last |
+| `color_changes_displayed` | Palette entries or VCE control changed over the same lines |
+
+Everything is latched at the first displayed line because by completion the
+frame's VBlank has already happened: the game's VBlank handler has written the
+next frame's palette and tile uploads, and the end-of-frame SATB DMA holds the
+next frame's sprite table. A completion copy is one frame ahead, which shows as
+colour remaps on alternating frames in any game that animates its palette.
+A frame with no displayed line keeps the completion values.
 
 The per-line scroll comes from the scanline renderer's own latches, so raster
 splits that rewrite BXR/BYR mid-frame appear line by line. VRAM and the palette
-are copied when the frame completes, so the next frame's writes never leak in.
-Mid-line palette writes are not separated: the palette is the completion value.
+have no per-line copy. Instead, the two change counts say whether the latched
+state is what every line used: zero means it is exact, and a non-zero count
+means the game changed VRAM or colours mid-display, so a renderer that needs
+exactness should return `false` and publish the guest frame. A write that
+stores the value already there is not a change. Other register writes during
+display (besides scroll) are not counted.
 
 The desktop host latches this state only when a port view is selected. It is host
 diagnostic state, not guest state. Checkpoints are byte-identical with or without
@@ -84,7 +97,8 @@ The same state is available over paused TCP for development checks, for example
 to score a renderer model in Python against captured guest frames before
 compiling it. `capture_video_state` (`on` 0 or 1) turns the latch on in any host,
 with or without a port view. `read_video_state` returns `sequence`,
-`vce_control` and `vdc_registers`, plus lowercase-hex blobs: `vram`, `palette`,
+`vce_control`, `vdc_registers`, `vram_changes_displayed` and
+`color_changes_displayed`, plus lowercase-hex blobs: `vram`, `palette`,
 `satb`, `line_scroll_x` and `line_scroll_y` (16-bit words, little-endian), and
 `line_displayed` (one byte per row). Until a frame completes with capture on it
 refuses with an explicit "no latched frame" error. Both commands require a

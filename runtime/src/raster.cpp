@@ -119,7 +119,7 @@ void Vdc::dot_tick() {
 }
 void Vdc::line_tick(const Vce* palette) {
     auto& r=raster;
-    video.end_line();
+    video.end_line(*this,palette);
     r.hclock=0; r.dot=0;
     ++r.vdc_line;
     if(r.compare_pending) compare_line();

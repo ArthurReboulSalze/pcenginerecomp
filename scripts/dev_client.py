@@ -571,14 +571,20 @@ class DevClient:
 
         Blobs come back as bytes (words little-endian) and as word lists:
         vram (32,768 words), palette (512), satb (256), line_scroll_x/y (512)
-        and line_displayed (512 booleans). The host must be capturing and have
-        completed a frame since capture was turned on.
+        and line_displayed (512 booleans). VRAM, registers, SAT and palette are
+        latched at the frame's first displayed line; vram_changes_displayed and
+        color_changes_displayed count changes made while lines were displayed
+        (zero: every line used the latched state). The host must be capturing
+        and have completed a frame since capture was turned on.
         """
         response = self.call("read_video_state")
         sizes = dict(vram=32768, palette=512, satb=256, line_scroll_x=512, line_scroll_y=512)
         state = dict(sequence=response.get("sequence"), vce_control=response.get("vce_control"),
-                     vdc_registers=response.get("vdc_registers"))
-        if (type(state["sequence"]) is not int or type(state["vce_control"]) is not int
+                     vdc_registers=response.get("vdc_registers"),
+                     vram_changes_displayed=response.get("vram_changes_displayed"),
+                     color_changes_displayed=response.get("color_changes_displayed"))
+        if (any(type(state[name]) is not int for name in
+                ("sequence", "vce_control", "vram_changes_displayed", "color_changes_displayed"))
                 or type(state["vdc_registers"]) is not list or len(state["vdc_registers"]) != 20):
             raise DevError("invalid video state fields")
         for name, count in sizes.items():

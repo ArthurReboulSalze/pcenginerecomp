@@ -6,7 +6,8 @@
 #include <stdexcept>
 
 // Frame-latched video state for port renderers: per-line scroll as displayed,
-// VRAM/palette/registers/SAT at frame completion, and checkpoint behaviour.
+// VRAM/palette/registers/SAT as the first displayed line saw them, change
+// counts for the displayed lines, and checkpoint behaviour.
 namespace {
 unsigned checks=0;
 void require(bool ok,const char* why) {++checks;if(!ok)throw std::runtime_error(why);}
@@ -45,8 +46,10 @@ void latch() {
     for(unsigned row=0;row<512;++row)if(state->line_displayed[row]) {first=std::min(first,row);last=row;}
     require(first<last,"no displayed lines recorded");
     require(state->line_scroll_x[first]==0x12 && state->line_scroll_x[last]==0x34,"per-line scroll is not what each line used");
-    require(state->vram==*b.vdc.vram && state->palette==b.vce.palette && state->vdc_registers==b.vdc.reg,
-            "VRAM/palette/registers not latched at completion");
+    auto first_line_registers=b.vdc.reg;first_line_registers[7]=0x12;
+    require(state->vram==*b.vdc.vram && state->palette==b.vce.palette && state->vdc_registers==first_line_registers,
+            "VRAM/palette/registers not latched at the first displayed line");
+    require(state->vram_changes_displayed==0 && state->color_changes_displayed==0,"changes counted on a static frame");
     (*b.vdc.vram)[0]=0xFFFF;b.vce.palette[0]=0x1FF;  // Next frame's writes never leak into this one.
     require(state->vram[0]==(0^0x5A5A) && state->palette[0]==0,"latched state changed after completion");
     pce::VideoFrame unused;
@@ -63,6 +66,36 @@ void displayed_satb() {
     require(b.vdc.video.state()->satb[0]==0x1111,"latched SAT is not the one this frame displayed");
     complete_frame(*m);
     require(b.vdc.video.state()->satb[0]==0x2222,"next frame did not latch the new SAT");
+}
+// VRAM and colours are the ones the frame displayed, not the next frame's
+// VBlank uploads, and changes made during display are counted (#118).
+void vram_word(pce::Vdc& v,unsigned address,unsigned value) {
+    reg(v,0,address);v.write(0,2);v.write(2,std::uint8_t(value));v.write(3,std::uint8_t(value>>8));
+}
+void color(pce::Vce& v,unsigned index,unsigned value) {
+    v.write(2,std::uint8_t(index));v.write(3,std::uint8_t(index>>8));
+    v.write(4,std::uint8_t(value));v.write(5,std::uint8_t(value>>8));
+}
+void displayed_vram_palette() {
+    auto m=machine();auto& b=m->bus;b.vdc.video.capture_state(true);
+    complete_frame(*m);
+    advance(*m,100*line);vram_word(b.vdc,0x100,0xAAAA);color(b.vce,5,0x0AA);  // During display.
+    advance(*m,150*line);vram_word(b.vdc,0x100,0xBBBB);color(b.vce,5,0x0BB);  // VBlank, next frame's.
+    color(b.vce,6,6*3);  // Rewriting a colour unchanged is not a change.
+    complete_frame(*m);
+    const auto* state=b.vdc.video.state();
+    require(state->vram[0x100]==(0x100^0x5A5A) && state->palette[5]==5*3,
+            "latched VRAM/palette are the next frame's uploads");
+    require(state->vram_changes_displayed==1 && state->color_changes_displayed==1,
+            "changes during display not counted exactly");
+    complete_frame(*m);
+    state=b.vdc.video.state();
+    require(state->vram[0x100]==0xBBBB && state->palette[5]==0x0BB,"next frame did not latch the uploads");
+    require(state->vram_changes_displayed==0 && state->color_changes_displayed==0,"a static frame counted changes");
+    // Turning capture off and on mid-frame never publishes a half-latched frame's flags.
+    advance(*m,100*line);b.vdc.video.capture_state(false);b.vdc.video.capture_state(true);
+    complete_frame(*m);complete_frame(*m);
+    require(b.vdc.video.state() && b.vdc.video.state()->palette[5]==0x0BB,"capture toggle broke the latch");
 }
 void checkpoint() {
     auto m=machine();auto& b=m->bus;b.vdc.video.capture_state(true);
@@ -84,7 +117,7 @@ void checkpoint() {
 
 int main() {
     try {
-        latch();displayed_satb();checkpoint();
+        latch();displayed_satb();displayed_vram_palette();checkpoint();
         std::cout<<"frame video state checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

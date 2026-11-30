@@ -13,6 +13,13 @@ struct CheckpointAccess;
 // renderers and development checks. Host diagnostics, never guest state: it is
 // not serialized, and after a checkpoint restore it is absent until the next
 // complete frame. line_scroll holds the BXR/BYR each displayed line used.
+//
+// VRAM, registers and SAT are latched as the frame's first displayed line
+// begins, palette and VCE control at that line's first dot: the VBlank before
+// completion already holds the next frame's uploads. A frame with no displayed
+// line keeps the completion values. The two change counts cover the first
+// displayed line through the end of the last one; zero means every displayed
+// line used exactly the latched VRAM (or colours).
 struct FrameVideoState {
     bool valid=false; // Set only when a completed frame is latched.
     std::uint64_t sequence=0;
@@ -20,9 +27,11 @@ struct FrameVideoState {
     std::array<std::uint16_t,512> palette{};
     std::uint8_t vce_control=0;
     std::array<std::uint16_t,20> vdc_registers{};
-    std::array<std::uint16_t,256> satb{};  // As the frame's first displayed line saw it
+    std::array<std::uint16_t,256> satb{};
     std::array<std::uint16_t,512> line_scroll_x{}, line_scroll_y{};
     std::array<bool,512> line_displayed{};
+    std::uint64_t vram_changes_displayed=0;   // VRAM words changed (CPU and DMA)
+    std::uint64_t color_changes_displayed=0;  // Palette entries or VCE control changed
 };
 
 // Guest-clock video output. Publication never advances the guest and host reads
@@ -54,7 +63,7 @@ public:
     void horizontal_start(const Vdc&);
     void begin_line(Vdc&);
     void pixel(const Vdc&, const Vce&);
-    void end_line();
+    void end_line(const Vdc&, const Vce*);
     void frame_boundary(const Vdc&, const Vce* palette=nullptr);
 private:
     friend struct CheckpointAccess;
@@ -68,7 +77,10 @@ private:
     int latch_x_clock_=-1, latch_y_clock_=-1, byr_lsb_write_clock_=-1;
     bool bxr_written_before_latch_=false;
     std::unique_ptr<FrameVideoState> state_front_, state_back_;
-    bool satb_latched_=false;
+    // This frame's first-displayed-line latch, and the change counters'
+    // values there and at the end of the latest displayed line.
+    bool latched_=false, colors_pending_=false;
+    std::uint64_t vram_mark_=0, vram_last_=0, color_mark_=0, color_last_=0;
     bool in_latch_window(const Vdc&, int clock) const;
     void reload_y(const Vdc&);
     void prepare_frame(const Vdc&);

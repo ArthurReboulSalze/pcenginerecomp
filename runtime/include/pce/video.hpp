@@ -16,6 +16,9 @@ struct Vce {
     std::uint16_t address=0;
     std::array<std::uint16_t,512> palette{};
     std::uint64_t reads=0, writes=0;
+    // Writes that changed a colour or the control byte. A host diagnostic for
+    // the frame-state latch; not serialized, so it restarts at a restore.
+    std::uint64_t color_changes=0;
     std::uint8_t read(unsigned port);
     void write(unsigned port, std::uint8_t value);
 };

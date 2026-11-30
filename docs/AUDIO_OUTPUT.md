@@ -244,7 +244,7 @@ for normal builds or tests:
 cmake -S . -B build-reference -G Ninja -DCMAKE_BUILD_TYPE=Release -DPCE_BUILD_REFERENCE_PROBE=ON
 cmake --build build-reference --target pce-pcm-probe pce-adpcm-probe
 python scripts/psg_reference.py --gear-source /path/to/Geargrafx/src --miniz /path/to/miniz --probe build-reference/pce-pcm-probe.exe --out .local/new-psg-reference
-python scripts/adpcm_pcm_reference.py --exe .deps/geargrafx-oracle/Geargrafx.exe --gear-source /path/to/Geargrafx/src --probe build-reference/pce-adpcm-probe.exe --out .local/new-adpcm-reference
+python scripts/adpcm_pcm_reference.py --exe .deps/geargrafx-1.8.4-oracle/Geargrafx.exe --gear-source /path/to/Geargrafx/src --probe build-reference/pce-adpcm-probe.exe --out .local/new-adpcm-reference
 ```
 
 Use the executable suffix appropriate to the host. The PSG source adapter

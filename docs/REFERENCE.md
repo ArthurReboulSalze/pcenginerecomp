@@ -834,6 +834,42 @@ runtime files. The harness refuses an executable outside this project's
 `.deps/` directory. It creates `portable.ini` and writes no retail saves.
 No emulator or binary is included or downloaded by the harness.
 
+The current oracle, since 30 November 2026, is this Windows artifact:
+
+| Identity | Value |
+|---|---|
+| Archive | `Geargrafx-1.8.10-desktop-windows-x64.zip` |
+| Release | `1.8.10`, published 28 November 2026 (tag `228ede0c7aae0eb04c1b5966629d30a5b6b4357d`) |
+| Archive SHA256 | `19be540f90b83d5b94f84ff9c59f7a17691dd69a2929e617821bbb491374f054` |
+| Executable SHA256 | `017b53f61f3fafbfdc83f037bc3040b3e6dc4b400a96144a2b005736b781e948` |
+
+The archive matched GitHub's release-asset `digest` before use. 1.8.10 is the
+first release whose MCP `load_media` and `debug_reset` follow the Start Paused
+setting; the shared client asks it to stop at the first instruction (see
+above).
+
+**1.8.10 qualification.** Every documented suite and shard ran on 1.8.10 and on
+the 1.8.4 baseline with the same probe builds:
+
+- bit-stack, rmw-jump, bit-test-bsr, data and mpr;
+- speed, cd-control, vdc, scsi, scsi-unknown and scsi-bram;
+- toc, including the individual plans 4, 11 and 18;
+- joypad and joypad-cd;
+- raster, read, block, irq, video, scanline, audio and pcm.
+
+Every report was identical apart from the oracle identity:
+
+- `speed` remains `architectural_pass_timing_discrepancy` on both.
+- TOC plan 25 (`toc-reset-auto-response-pending`) still ends the 1.8.10 child
+  and stays unqualified.
+- Run the `read` shards one at a time as documented. Eight concurrent
+  reference processes made `read-cross-leadout-check-condition` stream an
+  unexpected payload on *both* versions, and sequential runs passed on both.
+
+The 1.8.4 baseline below stays at `.deps/geargrafx-1.8.4-oracle/` for
+reproducing historical results bound to its executable digest. That includes
+`adpcm_pcm_reference.py`, which pins it together with a matching source tree.
+
 The baseline Windows artifact was:
 
 | Identity | Value |

@@ -49,6 +49,31 @@ argument: inspect their schema before sending it. The toolkit's own equivalent
 is already `--dev-start-paused on`. This is source/schema review only; the new
 Gear binary was not executed or substituted for historical reference pins.
 
+## Geargrafx 1.8.10 oracle (30 November 2026)
+
+1.8.10 is now the current MCP oracle at `.deps/geargrafx-oracle/` (executable
+`017b53f6…`). [Qualification](REFERENCE.md#reproduce): every documented
+executable suite and shard reports the same result as on the 1.8.4 baseline.
+The baseline is retained at `.deps/geargrafx-1.8.4-oracle/` for proofs bound to
+its digest, and so is the Nov 13 `d3e264c` build used by
+[burst colour](BURST_COLOR.md).
+
+Two things had to be true first:
+- The shared MCP client now requests `stop_at_start` where offered (#137).
+  Otherwise every 1.8.10 reference would start after an arbitrary stretch of
+  running.
+- Each suite runs in its own output folder. Suites that share a synthetic CD
+  input refuse to overwrite one another's.
+
+Source-compiled probes keep their own Geargrafx source pins; this update does
+not change them. The 1.8.10 core changes reviewed above are:
+- VCE field-latched frame length;
+- dot-clock row alignment;
+- composite black-and-white luma.
+
+None of them changed a documented suite. The frame-length timing differs from
+Mesen, and the toolkit keeps its explicit refusal for that case.
+
 ## Completed-frame presentation follow-up
 
 The initial fresh review found both heads unchanged at the pins above; the

@@ -956,6 +956,10 @@ kept separate from the LF-normalized publication-byte qualification. No physical
 GPU/audio, retail campaign, independent hardware timing, indirect-table,
 modified-return or asynchronous routine-closure claim is made.
 
+## Geargrafx 1.8.10 oracle
+
+The MCP reference oracle at `.deps/geargrafx-oracle/` is now Geargrafx 1.8.10. Every documented executable suite and shard gives the same result as on the 1.8.4 baseline, which is retained at `.deps/geargrafx-1.8.4-oracle/`. TOC plan 25 stays unqualified because it still ends the emulator. Read shards must run sequentially. [Details](REFERENCE.md#reproduce)
+
 ## Display shader dedither (#109)
 
 The display shader has an optional dedither, `--shader-dedither 0..100` (presentation key `dedither`), which is off by default. It blends one-pixel horizontal dithering before any preset samples the frame. A pixel blends only inside a run of alternation, so a lone one-pixel line keeps its edges. [Dedither](DESKTOP_PRESENTATION.md#dedither)

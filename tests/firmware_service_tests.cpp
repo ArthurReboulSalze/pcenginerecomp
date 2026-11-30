@@ -114,6 +114,40 @@ void mul8u() {
     require(r.exit.p==(pce::I|pce::Z) && r.exit.cycles==289,"product flags or cycles differ");
     require(r.exit.mpr[6]==0x07 && r.exit.mpr_latch==0x07 && ram(b,0x22BB)==0x07,"MPR6 save/restore differs");
 }
+// VDC register routines: register values, RAM shadows and cycles derived by hand
+// from the instruction table plus the HuC6280's one extra cycle per VDC port access.
+void vdc_routines() {
+    const auto vdc_machine=[] {auto bus=machine();bus->kind[0xFF]=pce::BankKind::io;bus->enable_vdc();return bus;};
+    {
+        auto bus=vdc_machine();auto& b=*bus;auto services=all();
+        auto s=called(0xE0A8);s.a=0x34;s.x=0x12;s.p=0;
+        const auto r=run(b,services,s);
+        require(b.vdc.reg[6]==(0x1234&1023) && ram(b,0x20F7)==0x06,"ex_setrcr register differs"); // RCR has 10 bits.
+        require(r.exit.a==0x34 && r.exit.x==0x12 && r.exit.cycles==39+3,"ex_setrcr registers or cycles differ");
+    }
+    {
+        auto bus=vdc_machine();auto& b=*bus;auto services=all();
+        auto s=called(0xE0AE);s.a=0x00;s.x=0x40;
+        const auto r=run(b,services,s);
+        require(b.vdc.reg[0]==0x4000 && ram(b,0x20F7)==0x02 && r.exit.a==0x02 && r.exit.cycles==50+4,
+                "ex_setwrt must set MAWR and leave VRAM data selected");
+    }
+    {
+        auto bus=vdc_machine();auto& b=*bus;auto services=all();
+        (*b.bytes)[0x1F0242]=0x8F;  // MWR shadow with every non-size bit set.
+        auto s=called(0xE069);s.a=0x05;
+        const auto r=run(b,services,s);
+        // Size bits 4-6 = 5, other bits kept: $8F | $50.
+        require(ram(b,0x2242)==0xDF && (b.vdc.reg[9]&0xFF)==0xDF && ram(b,0x20F7)==0x09,"ex_scrsiz MWR differs");
+        require(r.exit.a==0xDF && r.exit.y==0x50 && r.exit.cycles==72+2,"ex_scrsiz registers or cycles differ");
+    }
+    {
+        auto bus=vdc_machine();auto& b=*bus;auto services=all();
+        (*b.bytes)[0x1F00F3]=0x80;
+        const auto r=run(b,services,called(0xE084));
+        require(ram(b,0x20F3)==0x88 && (b.vdc.reg[5]&0xFF)==0x88 && r.exit.cycles==42+2,"ex_irqon CR differs");
+    }
+}
 void refusals() {
     auto bus=machine();auto& b=*bus;auto services=all();
     auto s=called(0xE0BD);s.mpr[1]=0xF9;b.firmware=&services;
@@ -180,7 +214,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

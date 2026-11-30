@@ -61,7 +61,7 @@ visible to verification: an interrupt that the real routine would take inside
 the call is taken at the return address instead, because a replaced call has no
 real PC to interrupt.
 
-## Milestone 1 services
+## Services
 
 | Entry | Name | Effect |
 | --- | --- | --- |
@@ -73,11 +73,26 @@ real PC to interrupt.
 | `$E099` | `ex_dspoff` | Clears bits 6 and 7 of `$20F3` |
 | `$E0B4` | `ex_binbcd` | A (0-99) to BCD; 100 or more sets C and leaves A |
 | `$E0BD` | `ma_mul8u` | `_cx = _al * _bl`, through the card's banked arithmetic |
+| `$E069` | `ex_scrsiz` | Map-size bits 4-6 of the MWR shadow `$2242`, then VDC R9 |
+| `$E06C` | `ex_dotmod` | The other MWR bits of `$2242`, then VDC R9 |
+| `$E072` | `ex_imode` | VRAM increment bits 3-4 of the CR high shadow `$20F4` from A, then R5 high |
+| `$E075` | `ex_vmode` | Increment chosen from the MWR access width, then R5 high |
+| `$E078` | `ex_hmode` | Clears both increment bits, then R5 high |
+| `$E07E` | `ex_rcron` | Sets the raster-compare IRQ enable (bit 2 of `$20F3`), then R5 low |
+| `$E081` | `ex_rcroff` | Clears it, then R5 low |
+| `$E084` | `ex_irqon` | Sets the VBlank IRQ enable (bit 3 of `$20F3`), then R5 low |
+| `$E0A8` | `ex_setrcr` | X:A to RCR (R6) |
+| `$E0AB` | `ex_setred` | X:A to MARR (R1), then selects VRAM data (R2) |
+| `$E0AE` | `ex_setwrt` | X:A to MAWR (R0), then selects VRAM data (R2) |
+| `$E09F` | `ex_sprdma` | SATB DMA source (R19) from `$2214`/`$2215` |
 
-These are the simple routines Ys III calls. CD, ADPCM, BRAM, PSG, VDC/VCE and
-joypad routines, the interrupt handlers and a boot that starts at the disc's
-IPL are later milestones, and a package without a BIOS file is not supported
-yet: `[firmware_services]` still requires the hashed BIOS.
+Each VDC access also costs the HuC6280's one extra cycle, which the replacements
+reproduce through the interpreter's timed write path. Milestone 1 covered the
+first eight routines; milestone 2 adds the VDC register routines. CD, ADPCM, BRAM,
+PSG, the remaining VDC/VCE routines (`ex_scrmod`, `ex_satclr`, `ex_sprput`,
+`ex_colorcmd`) and joypad routines, the interrupt handlers and a boot that starts
+at the disc's IPL are later milestones. A package without a BIOS file is not
+supported yet: `[firmware_services]` still requires the hashed BIOS.
 
 ## Verifying against the real firmware
 
@@ -125,10 +140,11 @@ code is copied from either. Exact flags, stack bytes and cycle counts come
 from the real Super System Card 3.0 as measured by this verification, not from
 a description.
 
-A private run against the real USA Super System Card 3.0 matched all 3,596
-calls of an authored driver that sweeps every `ex_binbcd` input, 3,328
-`ma_mul8u` operand pairs, every `ex_setvec` slot and the display and version
-routines; see [STATUS.md](STATUS.md).
+A private run against the real USA Super System Card 3.0 matched all 4,889
+calls of an authored driver. It sweeps every `ex_binbcd` input, 3,328 `ma_mul8u`
+operand pairs, every `ex_setvec` slot, the display and version routines, and the
+VDC register routines (all 256 inputs for the MWR and increment routines). See
+[STATUS.md](STATUS.md).
 
 Public tests use hand-derived expected values and short authored stand-in
 routines, never System Card bytes. Agreement on an authored fixture shows the

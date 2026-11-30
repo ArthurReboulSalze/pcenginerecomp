@@ -1,5 +1,19 @@
 # Current status — 29 November 2026
 
+## System Card routine replacement, milestone 2: device timing and VDC routines
+
+Replaced routines now advance device time per modeled instruction, as the real
+routine does. Device stores use the interpreter's timed write path, including
+the HuC6280's one extra cycle per VDC port access. Twelve VDC register routines
+join the service set: `ex_scrsiz`, `ex_dotmod`, `ex_imode`, `ex_vmode`,
+`ex_hmode`, `ex_rcron`, `ex_rcroff`, `ex_irqon`, `ex_setrcr`, `ex_setred`,
+`ex_setwrt` and `ex_sprdma`. Against the real USA Super System Card 3.0, the
+authored driver's **4,889 calls all match**: ordered VDC register writes, RAM
+shadows, flags and cycles. That includes 1,292 calls of the new routines, with
+all 256 inputs for the MWR and increment routines. Replace mode ends in the
+identical host state. Ys III's replace-mode audio comparison is re-measured on
+its next build.
+
 ## Opt-in System Card routine replacement, milestone 1
 
 Packages can declare `[firmware_services]` to replace individual Super System

@@ -8,6 +8,9 @@ namespace {
 constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_getver",0xE05A},{"ex_setvec",0xE05D},{"ex_bgoff",0xE08D},{"ex_spron",0xE090},
     {"ex_dspon",0xE096},{"ex_dspoff",0xE099},{"ex_binbcd",0xE0B4},{"ma_mul8u",0xE0BD},
+    {"ex_scrsiz",0xE069},{"ex_dotmod",0xE06C},{"ex_imode",0xE072},{"ex_vmode",0xE075},
+    {"ex_hmode",0xE078},{"ex_rcron",0xE07E},{"ex_rcroff",0xE081},{"ex_irqon",0xE084},
+    {"ex_setrcr",0xE0A8},{"ex_setred",0xE0AB},{"ex_setwrt",0xE0AE},{"ex_sprdma",0xE09F},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -152,6 +155,71 @@ void mul8u(Routine& r) {
     r.tam6();s.a=r.pull();s.nz(s.a);r.charge(4);r.plp();r.rts();
 }
 
+// VDC register helpers. $20F7 shadows the selected VDC register; $0000 selects
+// it, $0002/$0003 write its low/high data byte (MPR0 = $FF maps them to I/O).
+void select(Routine& r,std::uint8_t reg) {
+    r.s.a=reg;r.s.nz(r.s.a);r.charge(2);r.zp(0xF7,r.s.a);r.charge(4);r.store(0x0000,r.s.a,5);
+}
+void load_abs(Routine& r,std::uint16_t address) {r.s.a=r.read(address);r.s.nz(r.s.a);r.charge(5);}
+void and_abs(Routine& r,std::uint16_t address) {r.s.a&=r.read(address);r.s.nz(r.s.a);r.charge(5);}
+void ora_abs(Routine& r,std::uint16_t address) {r.s.a|=r.read(address);r.s.nz(r.s.a);r.charge(5);}
+void and_imm(Routine& r,std::uint8_t value) {r.s.a&=value;r.s.nz(r.s.a);r.charge(2);}
+
+// MWR shadow $2242: ex_scrsiz sets the map-size bits 4-6, ex_dotmod the rest.
+void mwr(Routine& r,FirmwareService service) {
+    auto& s=r.s;r.charge(4);
+    if(service==FirmwareService::ex_scrsiz) {
+        and_imm(r,0x07);for(unsigned shift=0;shift<4;++shift)r.asl_a();
+        s.y=s.a;s.nz(s.y);r.charge(2);s.a=0x8F;s.nz(s.a);r.charge(2);r.branch(true);
+    } else {
+        and_imm(r,0x8F);s.y=s.a;s.nz(s.y);r.charge(2);s.a=0x70;s.nz(s.a);r.charge(2);
+    }
+    and_abs(r,0x2242);r.write(0x2242,s.a);r.charge(5);s.a=s.y;s.nz(s.a);r.charge(2);
+    ora_abs(r,0x2242);r.write(0x2242,s.a);r.charge(5);
+    select(r,0x09);load_abs(r,0x2242);r.store(0x0002,s.a,5);r.rts();
+}
+// CR high-byte shadow $20F4 (increment bits 3-4), then VDC R5 high.
+void increment(Routine& r,FirmwareService service) {
+    auto& s=r.s;r.charge(4);
+    if(service==FirmwareService::ex_imode) {
+        r.bit(0xF4,3,false);r.bit(0xF4,4,false);for(unsigned shift=0;shift<3;++shift)r.asl_a();
+        and_imm(r,0x18);s.a|=r.zp(0xF4);s.nz(s.a);r.charge(4);r.zp(0xF4,s.a);r.charge(4);r.branch(true);
+    } else if(service==FirmwareService::ex_vmode) {
+        r.bit(0xF4,3,true);load_abs(r,0x2242);and_imm(r,0x30);
+        if(!s.a) {r.branch(true);r.bit(0xF4,4,false);}
+        else {
+            r.branch(false);r.bit(0xF4,4,true);and_imm(r,0x01);
+            if(s.a)r.branch(true);
+            else {r.branch(false);r.bit(0xF4,3,false);r.branch(true);}
+        }
+    } else {
+        r.bit(0xF4,3,false);r.bit(0xF4,4,false);
+    }
+    select(r,0x05);s.a=r.zp(0xF4);s.nz(s.a);r.charge(4);r.store(0x0003,s.a,5);r.rts();
+}
+// CR low-byte shadow $20F3 (bit 2 raster IRQ, bit 3 VBlank IRQ), then VDC R5 low.
+void control(Routine& r,FirmwareService service) {
+    auto& s=r.s;r.charge(4);
+    if(service==FirmwareService::ex_rcron)r.bit(0xF3,2,true);
+    else if(service==FirmwareService::ex_rcroff)r.bit(0xF3,2,false);
+    else r.bit(0xF3,3,true);
+    r.branch(true);
+    select(r,0x05);s.a=r.zp(0xF3);s.nz(s.a);r.charge(4);r.store(0x0002,s.a,5);r.rts();
+}
+// X:A to one VDC register; RCR, BXR or MAWR (the last two leave VRAM data selected).
+void set_register(Routine& r,FirmwareService service) {
+    auto& s=r.s;r.charge(4);r.push(s.a);r.charge(3);
+    select(r,service==FirmwareService::ex_setrcr ? 0x06:service==FirmwareService::ex_setred ? 0x01:0x00);
+    s.a=r.pull();s.nz(s.a);r.charge(4);r.store(0x0002,s.a,5);r.store(0x0003,s.x,5);
+    if(service!=FirmwareService::ex_setrcr)select(r,0x02);
+    r.rts();
+}
+// SATB DMA source (VDC R19) from satb_addr at $2214/$2215.
+void sprdma(Routine& r) {
+    auto& s=r.s;r.charge(4);select(r,0x13);load_abs(r,0x2214);r.store(0x0002,s.a,5);
+    load_abs(r,0x2215);r.store(0x0003,s.a,5);r.rts();
+}
+
 bool comparable(const FirmwareAccess& access) {
     return access.write || access.fixed_vdc || (access.physical>>13)==0xFF; // RAM/ROM reads have no effect
 }
@@ -238,6 +306,11 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::ex_dspon: case FirmwareService::ex_dspoff: display(routine,service);break;
     case FirmwareService::ex_binbcd: binbcd(routine);break;
     case FirmwareService::ma_mul8u: mul8u(routine);break;
+    case FirmwareService::ex_scrsiz: case FirmwareService::ex_dotmod: mwr(routine,service);break;
+    case FirmwareService::ex_imode: case FirmwareService::ex_vmode: case FirmwareService::ex_hmode: increment(routine,service);break;
+    case FirmwareService::ex_rcron: case FirmwareService::ex_rcroff: case FirmwareService::ex_irqon: control(routine,service);break;
+    case FirmwareService::ex_setrcr: case FirmwareService::ex_setred: case FirmwareService::ex_setwrt: set_register(routine,service);break;
+    case FirmwareService::ex_sprdma: sprdma(routine);break;
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

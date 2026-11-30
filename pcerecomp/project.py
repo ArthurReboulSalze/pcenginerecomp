@@ -26,7 +26,9 @@ ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge"}
 # Opt-in System Card routine replacements, in runtime table order
 # (runtime/src/firmware_services.cpp). See docs/FIRMWARE_SERVICES.md.
 FIRMWARE_SERVICES = ("ex_getver", "ex_setvec", "ex_bgoff", "ex_spron", "ex_dspon", "ex_dspoff",
-                     "ex_binbcd", "ma_mul8u")
+                     "ex_binbcd", "ma_mul8u",
+                     "ex_scrsiz", "ex_dotmod", "ex_imode", "ex_vmode", "ex_hmode", "ex_rcron", "ex_rcroff",
+                     "ex_irqon", "ex_setrcr", "ex_setred", "ex_setwrt", "ex_sprdma")
 FIRMWARE_CARDS = ("super-3.0",)
 
 

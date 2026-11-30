@@ -20,8 +20,10 @@ namespace pce {
 // package configuration, like the execution policy; they are not guest state.
 enum class FirmwareService : std::uint8_t {
     ex_getver, ex_setvec, ex_bgoff, ex_spron, ex_dspon, ex_dspoff, ex_binbcd, ma_mul8u,
+    ex_scrsiz, ex_dotmod, ex_imode, ex_vmode, ex_hmode, ex_rcron, ex_rcroff, ex_irqon,
+    ex_setrcr, ex_setred, ex_setwrt, ex_sprdma,
 };
-inline constexpr unsigned firmware_service_count=8;
+inline constexpr unsigned firmware_service_count=20;
 struct FirmwareServiceInfo { const char* name; std::uint16_t entry; };
 const FirmwareServiceInfo& firmware_service_info(FirmwareService);
 std::optional<FirmwareService> firmware_service_named(std::string_view);

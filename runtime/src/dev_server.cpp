@@ -618,6 +618,47 @@ struct DevServer::Impl {
           snapshot.write_memory(static_cast<std::uint32_t>(address), data,
                                 expected);
         }
+      } else if (cmd == "capture_video_state" || cmd == "read_video_state") {
+        const bool toggle = cmd == "capture_video_state";
+        fields(toggle ? std::initializer_list<std::string_view>{"on"}
+                      : std::initializer_list<std::string_view>{});
+        if (instruction_window.active() || (!snapshot.local_paused && !paused) ||
+            (stepping && snapshot.frame < target_frame))
+          throw std::runtime_error("video state access requires a quiescent pause");
+        if (!snapshot.capture_video_state || !snapshot.video_state)
+          throw std::runtime_error("video state unavailable");
+        if (toggle) {
+          const auto value = integer("on", 0, true);  // 0 or 1, like fullscreen
+          if (value > 1)
+            throw std::runtime_error("capture_video_state on requires 0 or 1");
+          const bool on = value == 1;
+          snapshot.capture_video_state(on);
+          result = std::string("\"capturing\":") + (on ? "true" : "false");
+        } else {
+          const auto *state = snapshot.video_state();
+          if (!state)
+            throw std::runtime_error("no latched frame: enable capture_video_state and complete a frame");
+          const auto words = [](const auto &values) {
+            std::vector<std::uint8_t> bytes;
+            bytes.reserve(values.size() * 2);
+            for (const auto value : values) {
+              bytes.push_back(static_cast<std::uint8_t>(value));
+              bytes.push_back(static_cast<std::uint8_t>(value >> 8));
+            }
+            return encode_hex(bytes);
+          };
+          std::vector<std::uint8_t> displayed(state->line_displayed.begin(), state->line_displayed.end());
+          result = "\"sequence\":" + std::to_string(state->sequence) +
+                   ",\"vce_control\":" + std::to_string(state->vce_control) + ",\"vdc_registers\":[";
+          for (unsigned i = 0; i < state->vdc_registers.size(); ++i)
+            result += (i ? "," : "") + std::to_string(state->vdc_registers[i]);
+          result += "],\"vram\":" + quote(words(state->vram)) +
+                    ",\"palette\":" + quote(words(state->palette)) +
+                    ",\"satb\":" + quote(words(state->satb)) +
+                    ",\"line_scroll_x\":" + quote(words(state->line_scroll_x)) +
+                    ",\"line_scroll_y\":" + quote(words(state->line_scroll_y)) +
+                    ",\"line_displayed\":" + quote(encode_hex(displayed));
+        }
       } else if (cmd == "quit") {
         fields({});
         quit = true;

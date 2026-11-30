@@ -1698,6 +1698,8 @@ int main(int argc, char** argv) {
                         return capture_window(code_capture->sources_json(retired,offset,limit,true));
                     };
                 }
+                snapshot.capture_video_state=[&](bool on) {bus.vdc.video.capture_state(on);};
+                snapshot.video_state=[&] {return bus.vdc.video.state();};
                 snapshot.read_memory=[&](std::uint32_t address,std::uint32_t count) {
                     if(!count || count>65536 || address>=0x200000 || count>0x200000-address) throw pce::Fault("debug memory range out of bounds");
                     for(std::uint32_t i=0;i<count;++i) {

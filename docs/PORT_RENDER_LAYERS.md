@@ -80,6 +80,17 @@ diagnostic state, not guest state. Checkpoints are byte-identical with or withou
 it, and after a restore `video_state()` is `nullptr` until the next complete
 frame. A renderer should then return `false` to publish the guest frame.
 
+The same state is available over paused TCP for development checks, for example
+to score a renderer model in Python against captured guest frames before
+compiling it. `capture_video_state` (`on` 0 or 1) turns the latch on in any host,
+with or without a port view. `read_video_state` returns `sequence`,
+`vce_control` and `vdc_registers`, plus lowercase-hex blobs: `vram`, `palette`,
+`satb`, `line_scroll_x` and `line_scroll_y` (16-bit words, little-endian), and
+`line_displayed` (one byte per row). Until a frame completes with capture on it
+refuses with an explicit "no latched frame" error. Both commands require a
+quiescent pause. `scripts/dev_client.py` decodes the reply with
+`read_video_state()` into bytes and word lists.
+
 ## Reconstruction, timing and checkpoints
 
 Use [PresentationHistory](PRESENTATION_HISTORY.md) to compare the original-size

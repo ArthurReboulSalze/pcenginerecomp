@@ -557,6 +557,42 @@ class DevClient:
         """
         return self._read_memory("read_memory_block", address, length, 65536)
 
+    def capture_video_state(self, on=True):
+        """Turn the host's frame-latched video state on or off at a quiescent pause."""
+        if type(on) is not bool:
+            raise ValueError("capture_video_state requires a boolean")
+        response = self.call("capture_video_state", on=int(on))
+        if response.get("capturing") is not on:
+            raise DevError("video state capture was not confirmed")
+        return on
+
+    def read_video_state(self):
+        """The latched state of the last completed frame, decoded.
+
+        Blobs come back as bytes (words little-endian) and as word lists:
+        vram (32,768 words), palette (512), satb (256), line_scroll_x/y (512)
+        and line_displayed (512 booleans). The host must be capturing and have
+        completed a frame since capture was turned on.
+        """
+        response = self.call("read_video_state")
+        sizes = dict(vram=32768, palette=512, satb=256, line_scroll_x=512, line_scroll_y=512)
+        state = dict(sequence=response.get("sequence"), vce_control=response.get("vce_control"),
+                     vdc_registers=response.get("vdc_registers"))
+        if (type(state["sequence"]) is not int or type(state["vce_control"]) is not int
+                or type(state["vdc_registers"]) is not list or len(state["vdc_registers"]) != 20):
+            raise DevError("invalid video state fields")
+        for name, count in sizes.items():
+            raw = bytes.fromhex(response.get(name, ""))
+            if len(raw) != 2*count:
+                raise DevError("invalid video state " + name + " length")
+            state[name+"_bytes"] = raw
+            state[name] = [raw[i] | raw[i+1] << 8 for i in range(0, len(raw), 2)]
+        displayed = bytes.fromhex(response.get("line_displayed", ""))
+        if len(displayed) != 512:
+            raise DevError("invalid video state line_displayed length")
+        state["line_displayed"] = [bool(value) for value in displayed]
+        return state
+
     def _read_memory(self, command, address, length, maximum):
         _integer(address, 0, 0x1FFFFF, "physical address")
         _integer(length, 1, min(maximum, 0x200000-address), "memory length")

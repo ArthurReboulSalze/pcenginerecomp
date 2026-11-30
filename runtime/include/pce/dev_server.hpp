@@ -1,5 +1,6 @@
 #pragma once
 #include "pce/video.hpp"
+#include "pce/scanline.hpp"
 #include "pce/dev_instruction.hpp"
 #include <array>
 #include <cstdint>
@@ -59,6 +60,9 @@ struct DevSnapshot {
   std::function<void(std::uint32_t, const std::vector<std::uint8_t> &,
                      const std::vector<std::uint8_t> &)>
       write_memory;
+  // Optional frame-latched video state (host diagnostics, never guest state).
+  std::function<void(bool)> capture_video_state;
+  std::function<const FrameVideoState *()> video_state;
 };
 
 // Optional main-thread development control. IPv4 loopback only, one client,

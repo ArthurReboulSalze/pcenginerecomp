@@ -90,6 +90,14 @@ class ParallelCheckTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn('timed out', (self.build/parallel_check.LOGS/'native-hang.log').read_text(encoding='utf-8'))
 
+    def test_a_missing_binary_is_a_failure_not_a_crash(self):
+        self.write('test_pass', 'self.assertTrue(True)')
+        native = [('native-missing', [str(self.root/'not-built.exe')], None)]
+        code, text = self.run_check(native, keep_going=True)
+        self.assertEqual(code, 1, text)
+        self.assertIn('FAILED native-missing', text)
+        self.assertIn('cannot start', (self.build/parallel_check.LOGS/'native-missing.log').read_text(encoding='utf-8'))
+
 
 if __name__ == '__main__':
     unittest.main()

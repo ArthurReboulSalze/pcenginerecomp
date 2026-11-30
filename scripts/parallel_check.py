@@ -93,6 +93,10 @@ def run(root, build, environment, native, *, jobs, python_timeout, rerun_failed=
             except subprocess.TimeoutExpired:
                 stream.write(f'\n[parallel_check] timed out after {remaining:.0f} s\n')
                 code = 'timeout'
+            except OSError as error:  # A missing or unrunnable test binary is a failed job, not a crash.
+                stream.write(f'[parallel_check] cannot start {command[0]}: {error}\n'
+                             'Build every target first (cmake --build BUILD).\n')
+                code = 'missing'
         return name, code, time.monotonic() - begin
 
     def phase(names):

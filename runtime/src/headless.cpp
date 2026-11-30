@@ -1253,7 +1253,8 @@ int main(int argc, char** argv) {
         std::unique_ptr<pce::DevServer> dev;
         if(dev_port) {
             dev=std::make_unique<pce::DevServer>(static_cast<std::uint16_t>(network_port),dev_start_paused && std::string(dev_start_paused)=="on");
-            std::cerr<<"PCE_DEV_PORT="<<dev->port()<<'\n';
+            // One write: a host polling the log never sees the line without its number.
+            std::cerr<<("PCE_DEV_PORT="+std::to_string(dev->port())+"\n")<<std::flush;
         }
         const auto effective_buttons=[&](unsigned slot) {
             return pressed[slot]

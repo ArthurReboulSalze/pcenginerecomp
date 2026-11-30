@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -56,10 +57,10 @@ class WriteHost:
         try:
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
-                ports = [line for line in self.stderr.read_text().splitlines()
-                         if line.startswith('PCE_DEV_PORT=')]
+                # Only a complete line: the log is read while the host is still writing.
+                ports = re.findall(r'^PCE_DEV_PORT=(\d+)\r?\n', self.stderr.read_text(), re.M)
                 if ports:
-                    self.port = int(ports[0].split('=', 1)[1])
+                    self.port = int(ports[0])
                     self.client = DevClient(self.port, timeout=8, journal=self.journal)
                     break
                 if self.process.poll() is not None:

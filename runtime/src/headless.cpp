@@ -951,10 +951,26 @@ int main(int argc, char** argv) {
             bus.load(static_cast<std::uint32_t>(load),payload.data(),payload.size());
         }
         const auto initial_cpu=s;
+        // Guest work retired in this process. A card-data boot starts with the
+        // capture run's counts, which this process did not execute (#143).
+        const auto retired_here=[&] {
+            return s.native_steps!=initial_cpu.native_steps || s.interpreter_steps!=initial_cpu.interpreter_steps;
+        };
         auto boot_json=[&] {
             std::ostringstream json;
             json<<"{\"mode\":\""<<(hucard_boot ? "hucard-reset":card_boot ? "card-data-boot":system_card_boot ? "system-card-reset":"snapshot")<<'"';
-            if(reset_boot) {
+            if(card_boot) {
+                // Not a reset: the machine as the real card handed over in the
+                // capture run. Its step counts are that run's, imported here.
+                json<<",\"profile\":\"super\",\"pc\":"<<initial_cpu.pc<<",\"a\":"<<unsigned(initial_cpu.a)
+                    <<",\"x\":"<<unsigned(initial_cpu.x)<<",\"y\":"<<unsigned(initial_cpu.y)<<",\"sp\":"<<unsigned(initial_cpu.sp)
+                    <<",\"p\":"<<unsigned(initial_cpu.p)<<",\"clock_divisor\":"<<initial_cpu.clock_divisor
+                    <<",\"ticks\":"<<initial_cpu.ticks<<",\"cycles\":"<<initial_cpu.cycles<<",\"mpr\":[";
+                for(unsigned i=0;i<8;++i)json<<(i ? ",":"")<<unsigned(initial_cpu.mpr[i]);
+                json<<"],\"imported_native_steps\":"<<initial_cpu.native_steps
+                    <<",\"imported_interpreter_steps\":"<<initial_cpu.interpreter_steps
+                    <<",\"bram\":\""<<(bram_path ? "explicit-image":"boot-state")<<"\"";
+            } else if(reset_boot) {
                 json<<",\"profile\":\""<<(hucard_boot ? hucard_name:system_card==pce::SystemCardProfile::super ? "super":"standard")
                     <<"\",\"initialization\":\"gear-deterministic-zero-v1\",\"vector_physical\":8190"
                     <<",\"pc\":"<<initial_cpu.pc<<",\"a\":"<<unsigned(initial_cpu.a)<<",\"x\":"<<unsigned(initial_cpu.x)
@@ -1122,7 +1138,7 @@ int main(int argc, char** argv) {
                 throw pce::Fault("checkpoint applied input cursor precedes its guest time");
         };
         if(checkpoint_report_diagnostic) {
-            if(s.native_steps || s.interpreter_steps)throw pce::Fault("diagnostic startup retired guest work");
+            if(retired_here())throw pce::Fault("diagnostic startup retired guest work");
             std::optional<pce::CheckpointAdapterBinding> title_binding;
             if(title_adapter_enabled)title_binding=pce::CheckpointAdapterBinding{
                 title_adapter.binding_digest(),static_cast<std::uint32_t>(title_adapter.checkpoint_state().size())};
@@ -1143,7 +1159,7 @@ int main(int argc, char** argv) {
             // Exact producer identity is computed above using this executable,
             // dependencies, source context and independently configured media.
             // No SDL/audio device, server, live restore or guest loop exists yet.
-            if(s.native_steps || s.interpreter_steps)throw pce::Fault("diagnostic startup retired guest work");
+            if(retired_here())throw pce::Fault("diagnostic startup retired guest work");
             const auto source=pce::checkpoint_path(checkpoint_root,checkpoint_bram_export);
             const auto result=pce::inspect_checkpoint_bram(source,checkpoint_identity,checkpoint_bram_sha,bus);
             const auto recheck=[&] {
@@ -1424,7 +1440,7 @@ int main(int argc, char** argv) {
         const auto load_checkpoint=[&](const std::string& name) {
             if(bus_trace_attached)throw pce::Fault("checkpoint load cannot change an attached bus trace window");
             if(reference_selected)throw pce::Fault("checkpoint load cannot change a selected reference window");
-            if(s.native_steps || s.interpreter_steps || capture_started || (wave&&wave->frames()) || checkpoint_resumed || bram_out_path)
+            if(retired_here() || capture_started || (wave&&wave->frames()) || checkpoint_resumed || bram_out_path)
                 throw pce::Fault("checkpoint load requires a fresh execution window without retirements, capture or BRAM export");
             verify_checkpoint_inputs();
             std::optional<pce::CheckpointAdapterBinding> title_binding;
@@ -2146,7 +2162,8 @@ int main(int argc, char** argv) {
         if(host_quit) stop=dev && dev->quit_requested() ? "dev_quit":"window_closed";
         else if(wall_expired) stop="wall_limit";
         else if(boot_state_written) stop="boot_state";
-        report << "\"scope\":\"" << (checkpoint_resumed ? "Developer checkpoint continuation; imported prefix is not new execution":hucard_boot ?
+        report << "\"scope\":\"" << (checkpoint_resumed ? "Developer checkpoint continuation; imported prefix is not new execution":card_boot ?
+            "Card-data boot from a boot state captured at the IPL handoff; the imported prefix was executed by the real card in the capture run, not here":hucard_boot ?
             (hucard_profile==pce::HuCardProfile::base ?
             "Base HuCard reset-vector boot; deterministic reference initialization; not hardware power-on certification":
             "Enhanced HuCard reset-vector boot; deterministic reference initialization; not hardware power-on certification"):system_card_boot ?

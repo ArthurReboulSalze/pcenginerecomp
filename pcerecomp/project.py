@@ -1475,6 +1475,30 @@ def _checkpoint_provenance(result, *, requested=False):
         return {'valid': False, 'error': str(error)}
 
 
+def _card_boot_provenance(project, result, *, bram_seeded=None):
+    """A card-data boot starts at the boot state's handoff, not at reset (#129).
+
+    The verified boot-state header fixes the starting PC, MPRs and ticks. The
+    other registers and the imported step counts come from its core, which the
+    host restored; they must be present as integers.
+    """
+    from .boot_state import read_header
+    header = read_header(project['files']['boot_state'])
+    seeded = "bram" in project["files"] if bram_seeded is None else bram_seeded
+    reported = result.get("boot") if isinstance(result, dict) else None
+    fixed = {"mode": "card-data-boot", "profile": project['config']['boot']['profile'], "pc": header.pc,
+             "mpr": list(header.mpr), "ticks": header.ticks, "bram": "explicit-image" if seeded else "boot-state"}
+    counted = ("a", "x", "y", "sp", "p", "clock_divisor", "cycles", "imported_native_steps", "imported_interpreter_steps")
+    if not isinstance(reported, dict) or set(reported) != set(fixed) | set(counted):
+        raise ValueError("Card-data boot metadata fields differ from the boot state")
+    for key, value in fixed.items():
+        if type(reported[key]) is not type(value) or reported[key] != value:
+            raise ValueError(f"Card-data boot metadata mismatch: {key}")
+    if any(type(reported[key]) is not int or reported[key] < 0 for key in counted):
+        raise ValueError("Card-data boot metadata requires non-negative integer registers and counts")
+    return {"valid": True}
+
+
 def _boot_provenance(project, result, *, bram_seeded=None):
     """Validate reported initial reset state, independently of final CPU state."""
     if "boot" not in project["config"]:
@@ -1482,6 +1506,8 @@ def _boot_provenance(project, result, *, bram_seeded=None):
     try:
         boot = project['config']['boot']
         card = None
+        if boot['mode'] == 'card-data-boot':
+            return _card_boot_provenance(project, result, bram_seeded=bram_seeded)
         if boot['mode'] == 'hucard-reset':
             from .cartridge import Cartridge
             card = Cartridge(project['files']['cartridge'], boot['header'], boot['encoding'], boot['profile'])

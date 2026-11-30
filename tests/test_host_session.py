@@ -47,6 +47,10 @@ class HostSessionJournalTests(unittest.TestCase):
         self.assertIn(exit_event['ended_by'], ('owner-terminate', 'owner-kill'))
         self.assertNotEqual(exit_event['exit_code'], 0)
         self.assertEqual(pj.unfinished(pj.read_events(self.journal)), [])
+        notes = [line for path in self.root.rglob('*stderr*') for line in path.read_text(errors='replace').splitlines()
+                 if line.startswith('[host_session] abandoned: still running')]
+        self.assertEqual(len(notes), 1, 'the host log does not say its owner ended it')
+        self.assertIn('no final report was written', notes[0])
 
 
 if __name__ == '__main__':

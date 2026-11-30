@@ -48,6 +48,7 @@ def owned_process(argv, stdout, stderr, stderr_path, *, label, evidence=None, en
     """
     from .process_journal import tracked
     base = os.environ if environment is None else environment
+    started = time.monotonic()
     process = subprocess.Popen([str(part) for part in argv], env=offscreen_environment(base) if offscreen else dict(base),
                                stdin=subprocess.DEVNULL, stdout=stdout, stderr=stderr,
                                creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
@@ -64,6 +65,13 @@ def owned_process(argv, stdout, stderr, stderr_path, *, label, evidence=None, en
                     exit_record['ended_by'] = 'owner-kill'
                     process.kill()
                     process.wait(timeout=5)
+                # A host ended this way writes no final report and nothing to
+                # stderr (on Windows it exits 1), so say so in its own log.
+                stderr.seek(0, os.SEEK_END)
+                stderr.write((f'[host_session] {label}: still running after {time.monotonic() - started:.0f} s, '
+                              f'ended by its owner ({exit_record["ended_by"]}, exit code {process.returncode}); '
+                              'no final report was written\n').encode())
+                stderr.flush()
 
 
 @contextmanager

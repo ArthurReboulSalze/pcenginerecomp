@@ -148,6 +148,19 @@ void vdc_routines() {
         require(ram(b,0x20F3)==0x88 && (b.vdc.reg[5]&0xFF)==0x88 && r.exit.cycles==42+2,"ex_irqon CR differs");
     }
 }
+// Sprite-table routines on a functional VDC: one entry written at satb_addr + 4*slot.
+void sprite_routines() {
+    auto bus=machine();auto& b=*bus;b.kind[0xFF]=pce::BankKind::io;b.enable_vdc();auto services=all();
+    (*b.bytes)[0x1F0214]=0x00;(*b.bytes)[0x1F0215]=0x08;(*b.bytes)[0x1F0216]=3;  // Table at $0800, slot 3.
+    for(unsigned i=0;i<8;++i)(*b.bytes)[0x1F0217+i]=static_cast<std::uint8_t>(0x10+i);
+    auto s=called(0xE0A5);s.y=0x5A;
+    run(b,services,s);
+    require((*b.vdc.vram)[0x080C]==0x1110 && (*b.vdc.vram)[0x080F]==0x1716 && ram(b,0x2216)==4,"ex_sprput entry or slot differs");
+    (*b.bytes)[0x1F0216]=0x40;  // Full table: C set, nothing written.
+    auto full=called(0xE0A5);full.p=0;
+    const auto r=run(b,services,full);
+    require((r.exit.p&pce::C) && r.exit.cycles==22 && ram(b,0x2216)==0x40,"ex_sprput full-table path differs");
+}
 // Host configuration survives checkpoint restore: services keep replacing.
 void restore_keeps_services() {
     auto bus=machine();auto& b=*bus;auto services=all();b.firmware=&services;
@@ -226,7 +239,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

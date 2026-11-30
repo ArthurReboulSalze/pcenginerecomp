@@ -85,12 +85,13 @@ real PC to interrupt.
 | `$E0AB` | `ex_setred` | X:A to MARR (R1), then selects VRAM data (R2) |
 | `$E0AE` | `ex_setwrt` | X:A to MAWR (R0), then selects VRAM data (R2) |
 | `$E09F` | `ex_sprdma` | SATB DMA source (R19) from `$2214`/`$2215` |
+| `$E0A2` | `ex_satclr` | Clears the 256-word sprite table at `satb_addr` and resets the slot `$2216` |
+| `$E0A5` | `ex_sprput` | Writes the entry at `$2217-$221E` to slot `$2216` and advances it; a full table sets C |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
 reproduce through the interpreter's timed write path. Milestone 1 covered the
 first eight routines; milestone 2 adds the VDC register routines. CD, ADPCM, BRAM,
-PSG, the remaining VDC/VCE routines (`ex_scrmod`, `ex_satclr`, `ex_sprput`,
-`ex_colorcmd`) and joypad routines, the interrupt handlers and a boot that starts
+PSG, the remaining VDC/VCE routines (`ex_scrmod`, `ex_colorcmd`) and joypad routines, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
 
@@ -141,7 +142,7 @@ from the real Super System Card 3.0 as measured by this verification, not from
 a description.
 
 A private run against the real USA Super System Card 3.0 matched all 4,889
-calls of an authored driver. It sweeps every `ex_binbcd` input, 3,328 `ma_mul8u`
+calls of an authored driver (4,950 with the sprite-table routines). It sweeps every `ex_binbcd` input, 3,328 `ma_mul8u`
 operand pairs, every `ex_setvec` slot, the display and version routines, and the
 VDC register routines (all 256 inputs for the MWR and increment routines). See
 [STATUS.md](STATUS.md).

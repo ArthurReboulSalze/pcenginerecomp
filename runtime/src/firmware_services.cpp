@@ -11,6 +11,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_scrsiz",0xE069},{"ex_dotmod",0xE06C},{"ex_imode",0xE072},{"ex_vmode",0xE075},
     {"ex_hmode",0xE078},{"ex_rcron",0xE07E},{"ex_rcroff",0xE081},{"ex_irqon",0xE084},
     {"ex_setrcr",0xE0A8},{"ex_setred",0xE0AB},{"ex_setwrt",0xE0AE},{"ex_sprdma",0xE09F},
+    {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -31,6 +32,11 @@ struct Routine {
     void charge(unsigned count,bool last=false) {
         cycles+=count;s.cycles+=count;s.ticks+=static_cast<std::uint64_t>(count)*s.clock_divisor;
         if(!last)bus.begin_instruction(s);
+    }
+    // ST0/ST1/ST2: the interpreter's fixed-port VDC write and its remaining cycles.
+    void st(unsigned port,std::uint8_t value) {
+        const auto before=s.cycles;const auto remaining=bus.write_vdc(s,port,value);
+        cycles+=static_cast<unsigned>(s.cycles-before);charge(remaining);
     }
     // A store instruction: the interpreter's timed write (PSG flushes its base clocks).
     void store(std::uint16_t address,std::uint8_t value,unsigned base) {
@@ -220,6 +226,33 @@ void sprdma(Routine& r) {
     load_abs(r,0x2215);r.store(0x0003,s.a,5);r.rts();
 }
 
+// The sprite table at satb_addr ($2214/$2215): cleared, or one entry written.
+void satclr(Routine& r) {
+    auto& s=r.s;r.charge(4);
+    select(r,0x00);load_abs(r,0x2214);r.store(0x0002,s.a,5);load_abs(r,0x2215);r.store(0x0003,s.a,5);
+    select(r,0x02);s.x=0;r.charge(2);
+    do {r.st(2,0);r.st(3,0);--s.x;s.nz(s.x);r.charge(2);r.branch(s.x!=0);} while(s.x);
+    r.write(0x2216,0);r.charge(5);r.rts();  // Next sprite slot = 0.
+}
+void sprput(Routine& r) {
+    auto& s=r.s;r.charge(4);load_abs(r,0x2216);r.compare(s.a,0x40);r.charge(2);
+    if(s.p&C) {r.branch(true);r.rts();return;}  // Table full: C set.
+    r.branch(false);r.push(s.y);r.charge(3);
+    select(r,0x00);load_abs(r,0x2216);r.asl_a();r.asl_a();r.flag(C,false);r.charge(2);
+    r.adc(r.read(0x2214));r.charge(5);r.store(0x0002,s.a,5);
+    load_abs(r,0x2215);r.adc(0);r.charge(2);r.store(0x0003,s.a,5);
+    select(r,0x02);s.y=0;r.charge(2);
+    do {
+        s.a=r.read(static_cast<std::uint16_t>(0x2217+s.y));s.nz(s.a);r.charge(5);r.store(0x0002,s.a,5);++s.y;s.nz(s.y);r.charge(2);
+        s.a=r.read(static_cast<std::uint16_t>(0x2217+s.y));s.nz(s.a);r.charge(5);r.store(0x0003,s.a,5);++s.y;s.nz(s.y);r.charge(2);
+        r.compare(s.y,8);r.charge(2);r.branch(s.y!=8);
+    } while(s.y!=8);
+    {   // INC $2216: read-modify-write, the next slot.
+        const auto value=static_cast<std::uint8_t>(r.read(0x2216)+1);s.nz(value);r.store(0x2216,value,7);
+    }
+    s.y=r.pull();s.nz(s.y);r.charge(4);r.rts();
+}
+
 bool comparable(const FirmwareAccess& access) {
     return access.write || access.fixed_vdc || (access.physical>>13)==0xFF; // RAM/ROM reads have no effect
 }
@@ -296,7 +329,8 @@ std::optional<FirmwareService> FirmwareServices::entered(const Cpu& s) const {
 void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     if(!enabled(service))throw Fault("firmware service is not enabled");
     if(s.pc!=firmware_service_info(service).entry || s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
-    require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u);
+    require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u ||
+                  service==FirmwareService::ex_sprput);
     bus.begin_instruction(s);
     Routine routine{bus,s};
     switch(service) {
@@ -311,6 +345,8 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::ex_rcron: case FirmwareService::ex_rcroff: case FirmwareService::ex_irqon: control(routine,service);break;
     case FirmwareService::ex_setrcr: case FirmwareService::ex_setred: case FirmwareService::ex_setwrt: set_register(routine,service);break;
     case FirmwareService::ex_sprdma: sprdma(routine);break;
+    case FirmwareService::ex_satclr: satclr(routine);break;
+    case FirmwareService::ex_sprput: sprput(routine);break;
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

@@ -588,7 +588,7 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
     descriptor = descriptor.resolve()
     config = tomllib.loads(descriptor.read_text(encoding="utf-8"))
     _table(config, {"schema", "name", "tool", "module", "runtime", "limits"},
-           ASSETS | {"payload", "boot", "title_adapter", "firmware_services"}, "project")
+           ASSETS | {"payload", "boot", "title_adapter", "firmware_services", "port_renderer"}, "project")
     if ("boot" in config) == ("payload" in config):
         raise ValueError("Exactly one of payload or reset boot is required")
     reset_boot = "boot" in config
@@ -650,6 +650,9 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
     if 'title_adapter' in config:
         from .title_adapter import verify_descriptor
         adapter_inputs = verify_descriptor(base, config['title_adapter'], files)
+    if 'port_renderer' in config:
+        from .port_renderer import verify_descriptor as verify_renderer
+        verify_renderer(base, config['port_renderer'], files)
     manifest = _module_manifest(files['module_manifest'])
     if (not isinstance(manifest, dict) or type(manifest.get("schema")) is not int or manifest["schema"] != 1
             or type(manifest.get("runtime_abi")) is not int or manifest["runtime_abi"] != ABI):
@@ -907,6 +910,10 @@ def _configure_build(project, build_dir, *, generator, desktop, cmake_args, cach
     if 'title_adapter' in project['config']:
         adapter = (f" TITLE_ADAPTER {_cmake_path(project['files']['title_adapter_source'])}"
                    f" TITLE_MANIFEST {_cmake_path(project['files']['title_adapter_manifest'])}")
+    renderer = ''
+    if desktop and 'port_renderer' in project['config']:
+        # Desktop only: headless packages keep the binding but cannot present a port view.
+        renderer = f" PORT_RENDERER {_cmake_path(project['files']['port_renderer_source'])}"
     source = ["cmake_minimum_required(VERSION 3.20)", "project(PCEConsumer LANGUAGES CXX)",
               "set(BUILD_TESTING OFF CACHE BOOL \"\" FORCE)",
               "set(PCE_BUILD_TESTS OFF CACHE BOOL \"\" FORCE)",
@@ -914,7 +921,7 @@ def _configure_build(project, build_dir, *, generator, desktop, cmake_args, cach
               "set(PCE_BUILD_REFERENCE_PROBE OFF CACHE BOOL \"\" FORCE)",
               f"set(PCE_BUILD_DESKTOP {'ON' if desktop else 'OFF'} CACHE BOOL \"\" FORCE)",
               f"add_subdirectory({_cmake_path(project['tool_root'])} tool)",
-              f"pce_add_consumer(pce-consumer MODULE {_cmake_path(project['files']['module_source'])} MANIFEST {_cmake_path(project['files']['module_manifest'])}{' DESKTOP' if desktop else ''}{adapter})",
+              f"pce_add_consumer(pce-consumer MODULE {_cmake_path(project['files']['module_source'])} MANIFEST {_cmake_path(project['files']['module_manifest'])}{' DESKTOP' if desktop else ''}{renderer}{adapter})",
               'set_target_properties(pce-consumer PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin/$<0:>")', ""]
     if adapter:
         source.insert(-3, f'set(PCE_ADAPTER_PYTHON {_cmake_path(Path(sys.executable).resolve())})')
@@ -1260,14 +1267,20 @@ def compare_checkpoint_inspections(left, right, output, *, expected_left_receipt
         expected_right_receipt_sha256=expected_right_receipt_sha256,policy=policy)
 
 
-def _presentation_args(built, presentation):
+def _presentation_args(built, presentation, *, renderer=False):
     if presentation is None:
         return []
     shader_keys = ('scanline', 'mask', 'grid', 'vignette', 'brightness', 'saturation')
-    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", *shader_keys}, "presentation")
+    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", *shader_keys}, "presentation")
     if options and built.get("desktop") is not True:
         raise ValueError("Presentation options require a desktop consumer build")
     args = []
+    if "port_view" in options:
+        from .port_renderer import VIEWS
+        _choice(options["port_view"], VIEWS, "port view")
+        if not renderer:
+            raise ValueError("port_view requires a consumer [port_renderer]")
+        args += ["--port-view", options["port_view"]]
     if "mode" in options:
         _choice(options["mode"], ("integer", "square", "4:3", "16:9"), "display mode")
         args += ["--display-mode", options["mode"]]
@@ -1332,12 +1345,12 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
                 or Path(build_dir).resolve()!=Path(result['continuation']['build']).resolve()):
             raise ValueError('Continuation receipt selects a different destination consumer')
         if presentation:
-            _,built,_,_=_verified_package(descriptor,build_dir)
-            result['command']+=_presentation_args(built,presentation)
+            continued,built,_,_=_verified_package(descriptor,build_dir)
+            result['command']+=_presentation_args(built,presentation,renderer='port_renderer' in continued['config'])
         return result
     checked, built, binary, receipt_sha = _verified_package(descriptor, build_dir,
         allow_revision_override=allow_revision_override)
-    display_args = _presentation_args(built, presentation)
+    display_args = _presentation_args(built, presentation, renderer='port_renderer' in checked['config'])
     destinations = {}
     for role, value, label in (('code_capture', code_capture, 'Code capture'),
                                ('bus_trace', bus_trace, 'Bus trace'),('title_audit',title_audit,'Title audit'),

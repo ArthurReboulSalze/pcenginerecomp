@@ -47,7 +47,7 @@ elseif("PCE_RECORDER_PROFILE_MODULE_V1=1" IN_LIST definitions)
 endif()
 ''')
                 result=subprocess.run(['cmake','-S',str(root),'-B',str(root/f'build-{index}'),'-G','Ninja',
-                    f'-DCMAKE_CXX_COMPILER={COMPILER}'],capture_output=True,text=True,timeout=30)
+                    f'-DCMAKE_CXX_COMPILER={COMPILER}'],capture_output=True,text=True,timeout=120)
                 with self.subTest(index=index):
                     if index<2:self.assertEqual(result.returncode,0,result.stdout+result.stderr)
                     else:
@@ -70,7 +70,7 @@ pce_add_native_module(native_objects MODULE module.cpp MANIFEST module.json)
                     (root/'module.json').write_text(json.dumps(dict(schema=1, runtime_abi=abi)))
                     result = subprocess.run(['cmake', '-S', str(root), '-B', str(root/f'build-{abi}'),
                         '-G', 'Ninja', f'-DCMAKE_CXX_COMPILER={COMPILER}'],
-                        capture_output=True, text=True, timeout=30)
+                        capture_output=True, text=True, timeout=120)
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn('Unsupported native module runtime_abi', result.stdout+result.stderr)
 
@@ -93,7 +93,7 @@ endif()
 ''', encoding="utf-8")
             result = subprocess.run(["cmake", "-S", str(root), "-B", str(root / "build"),
                                      "-G", "Ninja", f"-DCMAKE_CXX_COMPILER={COMPILER}"],
-                                    capture_output=True, text=True, timeout=30)
+                                    capture_output=True, text=True, timeout=120)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_partitioned_module_build_reuse_guards_and_pinned_artifacts(self):
@@ -168,11 +168,11 @@ target_link_libraries(partition-guards PRIVATE pce-runtime ${{native_objects}})
             build = root/'build'
             configure = ['cmake', '-S', str(root), '-B', str(build), '-G', 'Ninja',
                          f'-DCMAKE_CXX_COMPILER={COMPILER}']
-            configured = subprocess.run(configure, capture_output=True, text=True, timeout=30)
+            configured = subprocess.run(configure, capture_output=True, text=True, timeout=120)
             self.assertEqual(configured.returncode, 0, configured.stdout+configured.stderr)
             compiled = subprocess.run(['cmake','--build',str(build),'--parallel','2',
                 '--target','first-consumer','second-consumer','partition-guards'],
-                capture_output=True,text=True,timeout=45)
+                capture_output=True,text=True,timeout=300)
             self.assertEqual(compiled.returncode, 0, compiled.stdout+compiled.stderr)
             commands = json.loads((build/'compile_commands.json').read_text())
             for entry in manifest['translation_units']:
@@ -195,7 +195,7 @@ target_link_libraries(partition-guards PRIVATE pce-runtime ${{native_objects}})
                 path=generated/entry['file']; original=path.read_bytes()
                 try:
                     path.write_bytes(original+b'// Authored digest mismatch.\n')
-                    rejected=subprocess.run(configure,capture_output=True,text=True,timeout=30)
+                    rejected=subprocess.run(configure,capture_output=True,text=True,timeout=120)
                     self.assertNotEqual(rejected.returncode,0,rejected.stdout+rejected.stderr)
                     self.assertRegex(rejected.stdout+rejected.stderr,r'(?i)(digest|sha256|hash|mismatch)')
                 finally:

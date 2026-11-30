@@ -99,7 +99,7 @@ def _recipe(path):
     except (UnicodeDecodeError, tomllib.TOMLDecodeError) as error:
         raise ValueError('Invalid preparation TOML') from error
     project._table(spec, {'schema', 'format', 'name', 'module', 'runtime', 'limits'},
-                   {'sdk', 'boot', 'payload', 'title_adapter', 'firmware_services'} | project.ASSETS, name='preparation')
+                   {'sdk', 'boot', 'payload', 'title_adapter', 'firmware_services', 'port_renderer'} | project.ASSETS, name='preparation')
     if 'firmware_services' in spec:
         project.validate_firmware_services(spec)
     if type(spec['schema']) is not int or spec['schema'] != 1 or spec['format'] != FORMAT:
@@ -200,6 +200,12 @@ def prepare_project(spec_path, output):
     # history cannot masquerade as a raw capture by changing its extension.
     assets = {name: _asset(base, spec[name], name) for name in sorted(project.ASSETS & spec.keys())}
     adapter_graph = None
+    renderer_graph = None
+    if 'port_renderer' in spec:
+        from .port_renderer import recipe_graph as renderer_recipe
+        renderer_graph = renderer_recipe(base, spec['port_renderer'])
+        if any(path.resolve().is_relative_to(output.resolve()) for path in renderer_graph.raw):
+            raise ValueError('Preparation cannot modify its original port renderer sources')
     if 'title_adapter' in spec:
         from .title_adapter import recipe_graph
         adapter_graph = recipe_graph(base, spec['title_adapter'])
@@ -363,6 +369,13 @@ def prepare_project(spec_path, output):
             name: {key:dict(path=_relative(binding['path'],output),sha256=binding['sha256']) for key,binding in value.items()}
             if name=='headers' else dict(path=_relative(value['path'],output),sha256=value['sha256'])
             for name,value in copied.items()}
+    if renderer_graph is not None:
+        from .port_renderer import copy_graph as copy_renderer
+        copied = copy_renderer(renderer_graph, output/'port-renderer')
+        config['port_renderer'] = dict(
+            source=dict(path=_relative(copied['source']['path'],output),sha256=copied['source']['sha256']),
+            **({'headers':{name:dict(path=_relative(b['path'],output),sha256=b['sha256']) for name,b in copied['headers'].items()}}
+               if copied['headers'] else {}))
     descriptor = output/'project.toml'
     with descriptor.open('x', encoding='utf-8', newline='\n') as stream:
         stream.write(_toml(config))

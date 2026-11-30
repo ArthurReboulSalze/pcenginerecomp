@@ -72,5 +72,25 @@ after checkpoint epoch changes. No helper metadata is added to guest checkpoints
 The [authored CMake example](../examples/render-layers/README.md) programs real
 BG/SATB, checks exact original RGB, then demonstrates wider sampling, masks and
 underlays. Its wider repeated pattern is authored extrapolation, not recovered
-offscreen game data. It uses CMake `PORT_RENDERER`; Python consumer descriptors
-do not yet declare renderer source graphs.
+offscreen game data. It uses CMake `PORT_RENDERER`.
+
+## Renderers in descriptor builds
+
+Consumer descriptors and preparation recipes declare a renderer like a title
+adapter, as a closed source directory:
+
+```toml
+# preparation recipe
+[port_renderer]
+source = "renderer/render.cpp"
+headers = ["renderer/view.hpp"]
+```
+
+Preparation copies the files into the consumer's `port-renderer/` and writes the
+hash-bound descriptor form (`source = {path, sha256}` plus contiguous `h000...`
+header bindings). Verification requires that directory to contain exactly the
+bound source and headers. `project.build` compiles the renderer only into desktop
+builds (`PORT_RENDERER`); headless packages keep the binding but cannot present a
+port view. At launch, `presentation={"port_view": "16:9"}` (or `guest`, `4:3`,
+`21:9`, `auto`) adds `--port-view` and is refused without a desktop build and a
+declared renderer.

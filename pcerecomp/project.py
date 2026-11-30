@@ -22,7 +22,8 @@ MAX_WALL_SECONDS = 86400
 MAX_MODULE_MANIFEST_BYTES = 64 * 1024 * 1024
 DISPLAY_SHADERS = ("off", "sharp", "crt", "smooth", "lcd", "mono", "crt-mask")
 SOURCE_DIRS = ("pcerecomp", "runtime", "cmake")
-ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge"}
+from .card_data import CARD_DATA_SIZE
+ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge", "card_data"}
 # Opt-in System Card routine replacements, in runtime table order
 # (runtime/src/firmware_services.cpp). See docs/FIRMWARE_SERVICES.md.
 FIRMWARE_SERVICES = ("ex_getver", "ex_setvec", "ex_bgoff", "ex_spron", "ex_dspon", "ex_dspoff",
@@ -124,10 +125,16 @@ def validate_firmware_services(config):
             or len(set(services)) != len(services) or not set(services) <= set(FIRMWARE_SERVICES)):
         raise ValueError('firmware_services.services requires distinct known service names')
     # The card is required either way: its reset boot, or the payload sandbox
-    # that maps its ROM banks $00-$1F. Both run every unreplaced routine.
+    # that maps its ROM banks $00-$1F. Both run every unreplaced routine. In the
+    # sandbox, [card_data] (#129) may stand in for the BIOS: the card's data
+    # banks only, so an unreplaced routine stops instead of running.
     boot = config.get('boot')
     reset = type(boot) is dict and boot.get('mode') == 'system-card-reset' and boot.get('profile') == 'super'
-    if 'bios' not in config or not (reset or ('payload' in config and 'boot' not in config)):
+    sandbox = 'payload' in config and 'boot' not in config
+    if 'card_data' in config:
+        if 'bios' in config or not sandbox:
+            raise ValueError('card_data stands in for bios in a payload sandbox; declare one or the other')
+    elif 'bios' not in config or not (reset or sandbox):
         raise ValueError('Firmware services model the Super System Card: use its hashed reset boot or a payload sandbox with bios')
     if config['runtime'].get('recorder_profile', 'hardware') != 'hardware' or 'title_adapter' in config:
         raise ValueError('Firmware services exclude historical recorder profiles and title adapters')
@@ -730,13 +737,15 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
         raise ValueError("joypad requires integer 2 or 6")
     if "vdc_access" in runtime:
         _choice(runtime["vdc_access"], ("queued", "immediate"), "vdc_access")
-        if not (reset_boot or "bios" in config or runtime["video"] == "continuous"):
+        if not (reset_boot or "bios" in config or "card_data" in config or runtime["video"] == "continuous"):
             raise ValueError("vdc_access requires an enabled clocked VDC profile")
     _validate_recorder_runtime(runtime, hucard_boot=hucard_boot, input_script='input_script' in config)
     if runtime.get('recorder_profile','hardware') != 'hardware' and 'recorder_profile' not in manifest:
         raise ValueError('Historical recorder profile requires a regenerated recorder-capable native module')
     if 'firmware_services' in config:
         validate_firmware_services(config)
+    elif 'card_data' in config:
+        raise ValueError('card_data serves the firmware replacements: it requires [firmware_services]')
     if "audio" in runtime:
         _choice(runtime["audio"], ("on", "off"), "audio")
     if {"audio_profile", "audio_rate", "audio_timing"} & runtime.keys():
@@ -771,7 +780,7 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
             cue_disc = disc
         else:
             files[name] = _file(base, entry, name)
-    for name, expected_size in (("bios", 262144), ("bram", 2048)):
+    for name, expected_size in (("bios", 262144), ("bram", 2048), ("card_data", CARD_DATA_SIZE)):
         if name in files and files[name].stat().st_size != expected_size:
             raise ValueError(f"{name} requires exactly {expected_size} bytes")
     if "libchdr" in files and "disc" not in files:
@@ -1092,6 +1101,8 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
     firmware = config.get('firmware_services')
     if firmware_verify is not None and firmware is None:
         raise ValueError('Firmware verification requires a declared [firmware_services] section')
+    if firmware_verify is not None and 'card_data' in config:
+        raise ValueError('Firmware verification needs the real card: declare bios, not card_data')
     if firmware is not None and (bus_trace is not None or disc_origin or dev_branches):
         raise ValueError('Firmware services exclude bus traces, disc-origin discovery and branch evaluation')
     adapter = _title_options(project,title_mode,title_settings)

@@ -3,7 +3,7 @@ from pathlib import Path
 import re
 import unittest
 
-from pcerecomp import project
+from pcerecomp import card_data, project
 import test_project as fixtures
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -71,6 +71,32 @@ class FirmwareServiceAdmissionTests(unittest.TestCase):
         self.descriptor.write_text(self.fixture.text + SECTION)
         with self.assertRaises(ValueError):
             self.verify()
+
+    def test_card_data_stands_in_for_bios_only_in_a_sandbox_with_services(self):
+        data = self.root/'card-data.bin'
+        data.write_bytes(bytes(card_data.CARD_DATA_SIZE))  # Authored stand-in, not card bytes.
+        entry = f'\n[card_data]\npath = "card-data.bin"\nsha256 = "{project.sha256(data)}"\n'
+        self.descriptor.write_text(self.fixture.text + entry + SECTION)
+        declared = self.verify()
+        command = project.command_for(declared, Path('runner'))
+        self.assertEqual(command[command.index('--card-data')+1], str(data.resolve()))
+        self.assertNotIn('--bios', command)
+        with self.assertRaises(ValueError):  # Nothing real to compare against.
+            project.command_for(declared, Path('runner'), firmware_verify=self.root/'verify.jsonl')
+        bios = self.root/'authored.pce'
+        bios.write_bytes(bytes(262144))
+        both = f'\n[bios]\npath = "authored.pce"\nsha256 = "{project.sha256(bios)}"\n'
+        short = self.root/'short.bin'
+        short.write_bytes(bytes(8192))
+        for text in (self.fixture.text + entry,                                  # no services
+                     self.fixture.text + entry + both + SECTION,                 # both card sources
+                     self.plain + entry + SECTION,                                    # reset boot
+                     self.fixture.text + entry.replace('card-data.bin', 'short.bin')
+                     .replace(project.sha256(data), project.sha256(short)) + SECTION):  # wrong size
+            with self.subTest(text=text[-160:]):
+                self.descriptor.write_text(text)
+                with self.assertRaises(ValueError):
+                    self.verify()
 
     def test_services_exclude_observers_that_assume_unreplaced_execution(self):
         declared = self.verify()

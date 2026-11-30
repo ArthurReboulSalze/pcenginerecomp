@@ -6103,6 +6103,16 @@ std::string difference(const FirmwareComparison& c) {
 }
 } // namespace
 
+void load_card_data(Bus& bus,const std::vector<std::uint8_t>& data) {
+    if(data.size()!=card_data_size)throw Fault("card data must be the 26 extracted Super System Card banks (212,992 bytes)");
+    for(unsigned bank=0;bank<0x20;++bank)bus.kind[bank]=BankKind::unmapped;
+    for(std::size_t i=0;i<card_data_banks.size();++i) {
+        const unsigned bank=card_data_banks[i];
+        bus.kind[bank]=BankKind::rom;
+        bus.load(bank<<13,data.data()+i*8192,8192);
+    }
+    bus.card_data_only=true;
+}
 const FirmwareServiceInfo& firmware_service_info(FirmwareService service) {
     const auto index=static_cast<unsigned>(service);
     if(index>=firmware_service_count)throw Fault("unknown firmware service");

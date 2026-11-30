@@ -223,6 +223,38 @@ struct AuthoredDisc final:pce::SectorProvider {
         pce::Sector sector{};for(unsigned i=0;i<sector.size();++i)sector[i]=byte(lba,i);return sector;
     }
 };
+// Card data (#129) in place of the BIOS, from an authored stand-in: the listed
+// banks are card ROM (ex_getver reads its version bytes from bank 0), every
+// other card bank is unmapped, card code without a replacement stops, and a
+// checkpoint restore keeps that.
+void card_data_only() {
+    std::vector<std::uint8_t> data(pce::card_data_size,0);
+    data[0x1EDB]=0x56;data[0x1EDC]=0x78;  // Bank 0 is first: $FEDB/$FEDC.
+    {
+        std::vector<std::uint8_t> wrong(pce::card_data_size-1);
+        pce::Bus b;refused([&]{pce::load_card_data(b,wrong);},"card data of the wrong size accepted");
+    }
+    auto bus=std::make_unique<pce::Bus>();auto& b=*bus;pce::load_card_data(b,data);
+    require(b.card_data_only && b.kind[0]==pce::BankKind::rom && b.kind[2]==pce::BankKind::rom &&
+            b.kind[1]==pce::BankKind::unmapped && b.kind[7]==pce::BankKind::unmapped && b.kind[31]==pce::BankKind::rom,
+            "card data banks mapped wrongly");
+    b.kind[0xF8]=pce::BankKind::ram;b.kind[3]=pce::BankKind::rom;
+    auto services=all();
+    const auto r=run(b,services,called(0xE05A));
+    require(r.exit.x==0x56 && r.exit.y==0x78,"ex_getver did not read the card data's version bytes");
+    pce::Cpu code=called(0xE000);  // Card code with no replacement.
+    b.firmware=&services;
+    bool stopped=false;
+    try {pce::step(b,code,forever,pce::ExecutionPolicy::hybrid);}
+    catch(const pce::Fault& fault) {stopped=std::string(fault.what()).find("has no replacement")!=std::string::npos;}
+    require(stopped,"card code without a replacement ran on card data");
+    pce::Cpu absent=called(0x4000);absent.mpr[2]=0x01;  // Card bank 1 is not part of the card data.
+    refused([&]{b.read(absent,0x4000);},"an absent card bank was readable");
+    const auto saved=pce::encode_checkpoint(b,r.exit);
+    pce::Cpu restored=r.exit;pce::restore_checkpoint(b,restored,saved);
+    require(b.card_data_only,"checkpoint restore dropped the card-data-only state");
+    b.firmware=nullptr;
+}
 // ex_getfnt ($F13D) rejects a code outside Shift-JIS before touching any font
 // bank: A = 1, nothing written, the MPRs as they were.
 void getfnt_rejects() {
@@ -662,7 +694,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();card_data_only();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

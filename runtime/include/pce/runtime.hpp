@@ -321,6 +321,9 @@ protected:
 struct Bus {
     // Host-selected System Card routine replacements; never serialized guest state.
     FirmwareServices* firmware=nullptr;
+    // Card data mapped instead of the BIOS (#129): the card's banks hold data
+    // only, so executing System Card code that has no replacement stops.
+    bool card_data_only=false;
     ServiceBoundary* service_boundary=nullptr;
     // Selected by the source-bound host recipe. Checkpoint decoding inherits
     // this configuration instead of permitting guest state to select it.

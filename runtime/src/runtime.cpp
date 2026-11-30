@@ -1,5 +1,6 @@
 #include "pce/runtime.hpp"
 #include "pce/firmware_services.hpp"
+#include <cstdio>
 #include "pce/bus_trace.hpp"
 #include "pce/disc_origin.hpp"
 #include <algorithm>
@@ -749,6 +750,10 @@ Exit step(Bus& bus, Cpu& s, std::uint64_t deadline, ExecutionPolicy policy) {
         if(s.ticks>=deadline) return Exit::budget;
         bus.firmware->replace(*service,bus,s);
         return Exit::executed;
+    }
+    if(bus.card_data_only && (Bus::physical(s,s.pc)>>13)<0x20) {
+        char where[8];std::snprintf(where,sizeof where,"$%04X",s.pc);
+        throw Fault(std::string("System Card code at ")+where+" has no replacement; this run has the card's data, not the BIOS");
     }
     switch(policy) {
     case ExecutionPolicy::interpreter_only: return interpret_step(bus,s,deadline);

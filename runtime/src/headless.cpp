@@ -231,7 +231,7 @@ int main(int argc, char** argv) {
         std::cerr << "Explicit additive continuation: --checkpoint-continuation REVIEWED_PERMIT --checkpoint-continuation-sha SHA256; startup checkpoint load only. --checkpoint-inspect on exposes host identity at paused startup.\n";
         std::cerr << "Reference execution: [--dev-reference on|off]; enabled paused TCP supports bounded reference_frames before first dispatch, retaining exact enabled checkpoint identity.\n";
         std::cerr << "HuCard boot: pce-headless --hucard-reset base|sf2|populous RAW_ROM MAX_STEPS MAX_TICKS native|hybrid [--rom-header none|copier512] [--rom-encoding linear|bit-reversed] [ordinary non-CD options]\n";
-        std::cerr << "System Card routine replacement: --firmware-services NAME[,NAME...] (Super System Card reset boot, or payload sandbox with --bios) [--firmware-verify NEW_PRIVATE_JSONL] runs the real routine and compares each call instead of replacing it.\n";
+        std::cerr << "System Card routine replacement: --firmware-services NAME[,NAME...] (Super System Card reset boot, or payload sandbox with --bios) [--firmware-verify NEW_PRIVATE_JSONL] runs the real routine and compares each call instead of replacing it. In a payload sandbox, --card-data EXTRACTED_BANKS replaces --bios: the card's data banks only, no card code (#129).\n";
         std::cerr << "Software data-access tracing: --bus-trace NEW_PRIVATE_JSONL --bus-trace-calls 1..10000 --bus-trace-events 1..60000 --bus-trace-context SHA256 --bus-trace-source SHA256 --bus-trace-revision GIT40; requires scalar span 1 and regenerated separate-v1 module.\n";
         return 2;
     }
@@ -302,6 +302,7 @@ int main(int argc, char** argv) {
         const char* cd_subchannel=nullptr;
         const char* input_path=nullptr;
         const char* bios_path=system_card_boot ? argv[3]:nullptr;
+        const char* card_data_path=nullptr;
         const char* cartridge_path=hucard_boot ? argv[3]:nullptr;
         const char* payload_path=reset_boot ? nullptr:argv[1];
         const char* rom_header=nullptr;
@@ -406,6 +407,7 @@ int main(int argc, char** argv) {
             else if(name=="--cd-subchannel" && !cd_subchannel) cd_subchannel=argv[option+1];
             else if(name=="--input-script" && !input_path) input_path=argv[option+1];
             else if(name=="--bios" && !bios_path) bios_path=argv[option+1];
+            else if(name=="--card-data" && !card_data_path) card_data_path=argv[option+1];
             else if(name=="--bram" && !bram_path) bram_path=argv[option+1];
             else if(name=="--bram-out" && !bram_out_path) bram_out_path=argv[option+1];
             else if(name=="--toc" && !toc_path) toc_path=argv[option+1];
@@ -494,7 +496,7 @@ int main(int argc, char** argv) {
                std::filesystem::is_symlink(path) || std::filesystem::exists(path))
                 throw pce::Fault("title-adapter audit requires a new ordinary output file");
             for(const auto* other:{frame_path,code_capture_path,bus_trace_path,audio_path,bram_out_path,
-                bios_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path,
+                bios_path,card_data_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path,
 #ifdef PCE_DESKTOP
                 capture_path,input_profile,
 #endif
@@ -549,7 +551,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_DESKTOP
                 capture_path,
 #endif
-                bios_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path}) {
+                bios_path,card_data_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path}) {
                 if(other && same_path(path,std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(other)))))
                     throw pce::Fault("BRAM export aliases another input or output");
             }
@@ -583,7 +585,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_DESKTOP
                 capture_path,
 #endif
-                bios_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path}) {
+                bios_path,card_data_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path}) {
                 if(other && same_path(path,std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(other)))))throw pce::Fault("WAV capture aliases another input or output");
             }
         }
@@ -728,7 +730,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_DESKTOP
                 capture_path,
 #endif
-                bios_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path}) {
+                bios_path,card_data_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path}) {
                 if(other && same_path(path,std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(other)))))
                     throw pce::Fault("code capture aliases another input or output");
             }
@@ -740,7 +742,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_DESKTOP
                 capture_path,
 #endif
-                bios_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path})
+                bios_path,card_data_path,bram_path,toc_path,disc_path,chdr_path,input_path,payload_path,cartridge_path})
                 if(other && same_path(path,std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(other)))))
                     throw pce::Fault("bus trace aliases another input or output");
         }
@@ -845,8 +847,22 @@ int main(int argc, char** argv) {
             bus.enable_interrupts();
             bus.enable_psg();
             bus.enable_adpcm();
+        } else if(card_data_path) {
+            // The card's data banks in place of the BIOS (#129); see load_card_data.
+            const auto path=std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(card_data_path)));
+            std::ifstream file(path,std::ios::binary|std::ios::ate);
+            if(!file) throw pce::Fault("cannot open card data");
+            std::vector<std::uint8_t> data(static_cast<std::size_t>(file.tellg()));
+            file.seekg(0);file.read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(data.size()));
+            if(!file) throw pce::Fault("short card data read");
+            pce::load_card_data(bus,data);
+            bus.enable_cd_transport();
+            if(output_mode=="continuous") bus.enable_continuous_video(); else bus.enable_video();
+            bus.enable_interrupts();
+            bus.enable_psg();
+            bus.enable_adpcm();
         }
-        if(output_mode=="continuous" && !bios_path && !hucard_boot) bus.enable_continuous_video();
+        if(output_mode=="continuous" && !bios_path && !card_data_path && !hucard_boot) bus.enable_continuous_video();
         if(unknown_status && std::string(unknown_status)!="fault") {
             if(!bus.cd.scsi.enabled) bus.enable_cd_transport();
             bus.cd.unknown_policy=std::string(unknown_status)=="gear-good" ?
@@ -884,7 +900,7 @@ int main(int argc, char** argv) {
             throw pce::Fault("--vdc-access requires an enabled clocked VDC profile");
         if(bus.vdc.raster.enabled)
             bus.vdc.queued_cpu_accesses=!(vdc_access && std::string(vdc_access)=="immediate");
-        if(hucard_boot || bios_path || bram_path || toc_path || disc_path || pad_type || pad_region || pad_tap || pad_buttons || input_path || output_mode=="continuous") {
+        if(hucard_boot || bios_path || card_data_path || bram_path || toc_path || disc_path || pad_type || pad_region || pad_tap || pad_buttons || input_path || output_mode=="continuous") {
             bus.enable_joypad(region=="japan",bus.cd.enabled);
             bus.joypad.set_multitap(tap=="on");
             for(unsigned slot=0;slot<5;++slot) {
@@ -949,12 +965,14 @@ int main(int argc, char** argv) {
                 if(list.empty())throw pce::Fault("--firmware-services requires distinct known service names");
             }
             if(!firmware.any())throw pce::Fault("--firmware-services requires at least one service");
-            if(system_card_boot ? system_card!=pce::SystemCardProfile::super:(!bios_path || hucard_boot))
+            if(system_card_boot ? system_card!=pce::SystemCardProfile::super:(!(bios_path || card_data_path) || hucard_boot))
                 throw pce::Fault("firmware services model the Super System Card: use its reset boot or a payload sandbox with --bios");
             if(legacy_recorder || title_adapter_enabled || bus_trace_path || disc_origin_enabled || branches_enabled)
                 throw pce::Fault("firmware services exclude historical recorder profiles, title adapters, bus traces, disc-origin discovery and branch evaluation");
         }
         if(firmware_verify_path && !firmware.any())throw pce::Fault("--firmware-verify requires --firmware-services");
+        if(card_data_path && (!firmware.any() || firmware_verify_path || system_card_boot || hucard_boot || bios_path))
+            throw pce::Fault("--card-data replaces --bios in a payload sandbox and requires --firmware-services (no --firmware-verify: there is no card to compare)");
         std::unique_ptr<FirmwareVerifyFile> firmware_log;
         std::unique_ptr<pce::FirmwareVerifier> firmware_verifier;
         if(firmware_verify_path) {
@@ -1010,6 +1028,7 @@ int main(int argc, char** argv) {
             for(const auto* path:{payload_path,cartridge_path,bios_path,bram_path,toc_path,disc_path,chdr_path,input_path}) {
                 identity(bool(path));if(path) identity.string(pce::image_sha256(path));
             }
+            if(card_data_path) {identity.string("card_data");identity.string(pce::image_sha256(card_data_path));}
             identity.string(boot_json());identity(load,pc);identity.string(tier);
             if(!reset_boot)identity.string(argv[4]);
             // Presentation, output paths and finite execution limits are window

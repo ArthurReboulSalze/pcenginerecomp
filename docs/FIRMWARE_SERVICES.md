@@ -130,9 +130,10 @@ drive or ADPCM with interrupts enabled are resumable (below); All six (`cd_base`
 `cd_read`, `cd_play`, `ad_trans`, `ad_read`, `ad_cplay`) share one table of 1,229
 card instructions (65 of them in card bank 1, which `cd_base` maps at MPR6), and
 the shared instruction layer reproduces the interpreter's decimal-mode `ADC`/`SBC`.
-PSG routines, `ex_vsync`, the interrupt handlers and a boot that starts
-at the disc's IPL are later milestones. A package without a BIOS file is not
-supported yet: `[firmware_services]` still requires the hashed BIOS.
+`psg_bios`, `ex_vsync`, `ex_getfnt` and the card's three interrupt handlers
+followed. A boot that starts at the disc's IPL is a later milestone. A payload
+sandbox can run without the BIOS file using the card data below; a reset boot
+still requires the hashed BIOS.
 
 ### Backup RAM
 
@@ -182,6 +183,45 @@ taken inside a handler, the RTI lands on the card PC and, with a BIOS present,
 the real routine finishes the call from identical machine state. The verifier
 compares only calls that the real routine finished without an interrupt; for
 interrupted calls the evidence is a replace-mode run against the real run.
+
+## Card data: the BIOS at build time only (#129)
+
+The replacements still read some card data through the bus: the interrupt
+vectors, a few bank-0 tables (pad masks at `$E51D`, the `ex_getfnt` row table at
+`$F297`, `ex_colorcmd`'s read stub at `$E5F0`, the version bytes at `$FEDB`),
+the PSG driver's tables in bank 2, and the 16x16 and 12x12 fonts that
+`ex_getfnt` copies (banks 8-31; the 16x16 font starts at bank 8, the 12x12 at
+bank 24). Those 26 banks are the *card data*. Extract them from the player's
+own BIOS at build time:
+
+```
+python -m pcerecomp.card_data BIOS NEW_CARD_DATA
+```
+
+It accepts only the USA Super System Card 3.0 the replacements were verified
+against (by SHA-256), never replaces an existing file, and prints the
+`[card_data]` entry (`path`, `sha256`) for the consumer descriptor. The asset is
+private, like the BIOS; the toolkit holds only the bank list.
+
+A payload sandbox may declare `[card_data]` in place of `[bios]`, with
+`[firmware_services]`. The host (`--card-data`) maps the 26 banks as card ROM
+and leaves banks 1 and 3-7 unmapped, and it refuses to execute any code in the
+card banks `$00-$1F`: a routine without a replacement stops with
+`System Card code at $XXXX has no replacement`, never runs from the data.
+Verification (`--firmware-verify`) still needs the real card. A System Card
+reset boot needs the BIOS; a post-boot checkpoint in place of the card is the
+next step.
+
+Evidence: every private probe driver ran twice in replace mode, with the BIOS
+and with the card data. The seven that use only replaced routines end in
+identical host state (up to 132,273 replaced calls and 80,775 interrupts taken
+inside them); the three that call a routine without a replacement (`bm_format`,
+`ad_write`, `cd_pause`) stop there with the explicit refusal.
+
+The highest glyph indices reach past the card's 256 KiB (banks 32-38 for the
+last 12x12 and 16x16 glyphs). The runtime maps no card there and reads zeros,
+with or without the BIOS; whether real hardware mirrors the card into those
+banks is an open fidelity question for those few glyphs.
 
 ## Verifying against the real firmware
 

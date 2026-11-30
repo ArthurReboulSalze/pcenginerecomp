@@ -24,6 +24,20 @@ enum class FirmwareService : std::uint8_t {
     ex_setrcr, ex_setred, ex_setwrt, ex_sprdma, ex_satclr, ex_sprput, ex_scrmod, ex_colorcmd, ma_div16u, ex_joysns, bm_free, bm_read, bm_write, bm_files, cd_fade, ad_stop, ad_stat, ad_read, cd_read, ad_trans, ad_cplay, cd_base, cd_play, ex_vsync, irq_vdc, irq_timer, irq_cd, psg_bios, ex_getfnt,
 };
 inline constexpr unsigned firmware_service_count=45;
+
+// Card data (#129): the Super System Card 3.0 banks the replacements still read
+// as data, so a run needs the BIOS only at build time. Bank 0 holds the
+// interrupt vectors and the small tables (pad masks $E51D, the ex_getfnt row
+// table $F297, ex_colorcmd's read stub $E5F0, the version bytes $FEDB); bank 2
+// the PSG driver's tables; banks 8-31 the 16x16 and 12x12 fonts. The asset is
+// these banks in this order, extracted from the player's own BIOS
+// (pcerecomp.card_data); no card byte is part of the toolkit.
+inline constexpr std::array<std::uint8_t,26> card_data_banks{
+    0,2,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
+inline constexpr std::size_t card_data_size=card_data_banks.size()*8192;
+// Maps card data in place of the BIOS: the listed banks as card ROM, every
+// other card bank unmapped, and card code refused (Bus::card_data_only).
+void load_card_data(Bus&,const std::vector<std::uint8_t>& data);
 struct FirmwareServiceInfo { const char* name; std::uint16_t entry; };
 const FirmwareServiceInfo& firmware_service_info(FirmwareService);
 std::optional<FirmwareService> firmware_service_named(std::string_view);

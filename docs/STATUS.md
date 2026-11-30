@@ -157,6 +157,16 @@ player's own BIOS at build time. 48 driver calls (Shift-JIS digits, Latin, the i
 and kanji in both byte orders and both sizes, plus invalid codes) all
 matched call by call, and replace mode ends in the identical host state.
 
+Card data (#129): the 26 card banks the replacements still read as data
+(vectors and small tables in bank 0, the PSG tables in bank 2, the fonts in
+banks 8-31) are extracted from the player's own BIOS at build time by
+`python -m pcerecomp.card_data`, and a payload sandbox can run on them with no
+BIOS file, refusing any card code without a replacement. Every private probe
+driver that uses only replaced routines ends in the identical host state with
+the card data as with the BIOS (seven drivers, up to 132,273 replaced calls);
+the three that call an unreplaced routine stop there explicitly. Next: a
+post-boot checkpoint in place of the card for a disc boot.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

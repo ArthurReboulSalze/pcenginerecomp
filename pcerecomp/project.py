@@ -1883,6 +1883,9 @@ def main(argv=None):
         sub.add_argument("--allow-revision-override", action="store_true")
         if name in ("build", "resume", "run", "launch-plan"):
             sub.add_argument("--build-dir", type=Path, required=True)
+        if name == "verify":
+            sub.add_argument("--full", action="store_true",
+                             help="re-derive every observation history from its original captures")
         if name == "build":
             sub.add_argument("--generator")
             sub.add_argument("--desktop", action="store_true")
@@ -1959,7 +1962,10 @@ def main(argv=None):
         if args.command == "identity":
             result = source_identity(args.tool_root)
         elif args.command == "verify":
-            checked = verify(args.descriptor, allow_revision_override=args.allow_revision_override)
+            from .history import full_derivation
+            from contextlib import nullcontext
+            with full_derivation() if args.full else nullcontext():
+                checked = verify(args.descriptor, allow_revision_override=args.allow_revision_override)
             result = {"schema": 1, "verified": True, **_binding(checked)}
         elif args.command == "build":
             result = build(args.descriptor, args.build_dir, allow_revision_override=args.allow_revision_override,

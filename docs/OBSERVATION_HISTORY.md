@@ -152,6 +152,38 @@ counts and totals. It compares every derived catalogue line and the full ordered
 catalogue digest. A changed index, raw file, shard, source mapping, stage ledger,
 counter or contribution row refuses rather than trusting a cached summary.
 
+### Derivation memo
+
+Re-deriving a large history is the dominant cost of `project.verify`: a consumer
+with 576 captures and about 6 million records spends roughly two minutes per
+call. After a complete admission, the toolkit records a derivation memo keyed by
+SHA256 over this exact toolkit's Python sources, the index's original-capture
+references, selection stages, capacity and version limits. The memo holds the
+proven catalogue digest, totals, per-input metadata and the compact instruction
+projection admission returns. It is stored under
+`%LOCALAPPDATA%\pcenginerecomp\history-derivations` on Windows and
+`$XDG_CACHE_HOME/pcenginerecomp/history-derivations` (or `~/.cache/...`)
+elsewhere.
+
+A later admission with the same key still reads and hashes every original and
+every shard against the index, requires the index totals and catalogue digest to
+equal the memo's, and checks each shard's identity count. It skips only the
+re-derivation from raw captures and the per-contribution catalogue parse. A
+changed original, shard or index still refuses exactly as before. A forged
+catalogue with a re-hashed index changes the catalogue digest, so it is
+re-derived and refused. Any toolkit source change selects a new key. A damaged,
+foreign or mismatched memo is a miss, never evidence; it is rewritten after the
+next complete derivation.
+
+`python -m pcerecomp.project verify DESCRIPTOR --full`, or the
+`history.full_derivation()` context manager, re-derives every history and
+refreshes its memo. `PCE_DERIVATION_MEMO=off` disables memos; any other value
+selects their directory. `scripts/check.py` runs the suite with memos off.
+Memos are an optional local cache: deleting the directory only costs one full
+derivation, and a failed write is a miss rather than an error. On an authored
+history of 100 captures and 1,000,000 records, admission takes 12.9 s with full
+derivation and 0.6 s with the memo.
+
 The directory is a closed graph: exactly the index and its declared `captures/`
 and `catalogue/` files are allowed. Missing, extra, linked, reparse-point,
 hard-linked or nonregular graph files refuse. Index/raw/shard encodings and

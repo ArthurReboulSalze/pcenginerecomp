@@ -6,9 +6,12 @@ This is offline catalogue evidence, never new execution or checkpoint migration.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import deepcopy
 from dataclasses import dataclass
 import hashlib
+import json
 from itertools import islice
 import os
 from pathlib import Path
@@ -45,6 +48,118 @@ INDEX_NAME = 'history.json'
 _INDEX_FIELDS = {'format', 'schema', 'execution_evidence', 'capacity', 'inputs',
     'selection_stages', 'selection_policy', 'historical_totals',
     'selected_historical_totals', 'selection_counts', 'catalogue', 'catalogue_sha256'}
+
+
+# A derivation memo records that this exact toolkit source, given exactly these
+# original captures, stages, capacity and limits, derived the history's
+# catalogue digest, totals, per-input metadata and the compact instruction
+# projection admission needs (PC, MPRs, bytes and tier hits per identity). It
+# never replaces a hash check: on a hit every original and every catalogue shard
+# is still read and checked against the index, and the shards' digest and
+# identity counts must equal the proven catalogue. Only the re-derivation from
+# raw captures and the per-contribution catalogue parse are skipped.
+# PCE_DERIVATION_MEMO=off disables it; another value selects its directory.
+MEMO_SCHEMA = 1
+MEMO_ENV = 'PCE_DERIVATION_MEMO'
+_full_derivation = ContextVar('pce_full_history_derivation', default=False)
+_code_identity_cache = None
+
+
+@contextmanager
+def full_derivation():
+    """Re-derive every history from its originals, ignoring and refreshing memos."""
+    token = _full_derivation.set(True)
+    try:
+        yield
+    finally:
+        _full_derivation.reset(token)
+
+
+def memo_directory():
+    setting = os.environ.get(MEMO_ENV)
+    if setting == 'off':
+        return None
+    if setting:
+        return Path(setting)
+    base = os.environ.get('LOCALAPPDATA') if os.name == 'nt' else os.environ.get('XDG_CACHE_HOME')
+    if not base and os.name != 'nt':
+        try:
+            base = str(Path.home() / '.cache')
+        except RuntimeError:
+            base = None
+    return Path(base) / 'pcenginerecomp' / 'history-derivations' if base else None
+
+
+def _code_identity():
+    """Every Python source of the running toolkit package, by name and content."""
+    global _code_identity_cache
+    if _code_identity_cache is None:
+        digest = hashlib.sha256()
+        for path in sorted(Path(__file__).resolve().parent.glob('*.py')):
+            data = path.read_bytes()
+            digest.update(path.name.encode() + b'\0' + str(len(data)).encode() + b'\0' + data)
+        _code_identity_cache = digest.hexdigest()
+    return _code_identity_cache
+
+
+def _memo_key(index, limits):
+    material = dict(schema=MEMO_SCHEMA, code=_code_identity(), inputs=index['inputs'],
+                    stages=index['selection_stages'], capacity=index['capacity'], limits=limits)
+    return hashlib.sha256(_canonical(material)).hexdigest()
+
+
+def _memo_value_digest(value):
+    return hashlib.sha256(_canonical({k: v for k, v in value.items() if k != 'value_sha256'})).hexdigest()
+
+
+def _load_memo(key):
+    directory = memo_directory()
+    if directory is None or _full_derivation.get():
+        return None
+    try:
+        raw = (directory / (key + '.json')).read_bytes()
+        value = json.loads(raw)
+    except (OSError, ValueError):
+        return None
+    fields = {'schema', 'key', 'catalogue_sha256', 'identity_count', 'historical_totals',
+              'selected_historical_totals', 'selection_counts', 'metadata', 'rows', 'value_sha256'}
+    if (type(value) is not dict or set(value) != fields or value['schema'] != MEMO_SCHEMA
+            or value['key'] != key or value['value_sha256'] != _memo_value_digest(value)
+            or type(value['metadata']) is not list or type(value['identity_count']) is not int
+            or type(value['rows']) is not list or len(value['rows']) != value['identity_count']):
+        return None  # A damaged or foreign memo is a miss, never evidence.
+    return value
+
+
+def _compact(row):
+    return [row['pc'], row['mpr'], row['data'], row['native_hits'], row['interpreted_hits']]
+
+
+def _expanded(row):
+    pc, mpr, data, native, interpreted = row
+    return dict(pc=pc, mpr=mpr, data=data, native_hits=native, interpreted_hits=interpreted)
+
+
+def _store_memo(key, index, rows, totals, selected, counts, metadata):
+    directory = memo_directory()
+    if directory is None:
+        return
+    value = dict(schema=MEMO_SCHEMA, key=key, catalogue_sha256=index['catalogue_sha256'],
+                 identity_count=len(rows), historical_totals=totals,
+                 selected_historical_totals=selected, selection_counts=counts, metadata=metadata,
+                 rows=[_compact(row) for row in rows])
+    value['value_sha256'] = _memo_value_digest(value)
+    target = directory / (key + '.json')
+    temporary = directory / (key + '.' + str(os.getpid()) + '.tmp')
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        temporary.write_bytes(_canonical(value) + b'\n')
+        os.replace(temporary, target)
+    except OSError:
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass  # The memo is an optional cache; a failed write leaves only a miss.
 
 
 def history_limits(version):
@@ -337,8 +452,22 @@ def load_history(path):
         bindings.append(source)
         return data
 
-    rows, totals, metadata, selected, counts = _derive_raw_observations(index['inputs'],
-        index['capacity'], index['selection_stages'], read_raw, **_derivation_limits(limits))
+    key = _memo_key(index, limits)
+    memo = _load_memo(key)
+    if memo is not None and memo['catalogue_sha256'] != index['catalogue_sha256']:
+        memo = None
+    if memo is None:
+        rows, totals, metadata, selected, counts = _derive_raw_observations(index['inputs'],
+            index['capacity'], index['selection_stages'], read_raw, **_derivation_limits(limits))
+    else:
+        # The same original bytes were derived by this exact toolkit before.
+        for entry in index['inputs']:
+            relative = 'captures/' + entry['sha256'] + '.json'
+            _, source = _read(root / relative, limits['max_capture_bytes'], relative=relative,
+                              expected=by_digest[entry['sha256']], retain=False)
+            bindings.append(source)
+        rows, totals, metadata = None, memo['historical_totals'], memo['metadata']
+        selected, counts = memo['selected_historical_totals'], memo['selection_counts']
     for field, value in (('historical_totals', totals), ('selected_historical_totals', selected),
                          ('selection_counts', counts)):
         if _canonical(index[field]) != _canonical(value):
@@ -349,6 +478,13 @@ def load_history(path):
         relative = 'catalogue/' + entry['sha256'] + '.jsonl'
         data, shard = _read(root / relative, MAX_SHARD_BYTES, relative=relative, expected=entry)
         bindings.append(shard)
+        if rows is None:
+            # These exact shard bytes are the catalogue the full derivation proved.
+            if data.count(b'\n') != entry['identity_count'] or (data and not data.endswith(b'\n')):
+                raise ValueError('History catalogue shard identity count disagrees')
+            catalogue_digest.update(data)
+            offset += entry['identity_count']
+            continue
         lines = data.splitlines(keepends=True)
         if len(lines) != entry['identity_count']:
             raise ValueError('History catalogue shard identity count disagrees')
@@ -359,8 +495,13 @@ def load_history(path):
                 raise ValueError('History catalogue rows disagree with original captures')
             catalogue_digest.update(line)
             offset += 1
-    if offset != len(rows) or catalogue_digest.hexdigest() != index['catalogue_sha256']:
+    expected_rows = len(rows) if rows is not None else memo['identity_count']
+    if offset != expected_rows or catalogue_digest.hexdigest() != index['catalogue_sha256']:
         raise ValueError('History catalogue digest or identity total disagrees')
+    if rows is None:
+        rows = [_expanded(row) for row in memo['rows']]
+    else:
+        _store_memo(key, index, rows, totals, selected, counts, metadata)
     admitted = AdmittedHistory(path, binding.sha256, index, _decode_observation_rows(rows),
                                metadata, tuple(bindings))
     admitted.revalidate()

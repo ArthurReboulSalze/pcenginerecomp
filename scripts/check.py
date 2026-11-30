@@ -35,6 +35,8 @@ environment["PCE_TEST_DESKTOP"]=str(args.build.resolve()/("pce-desktop.exe" if o
 environment["PCE_TEST_HEADLESS"]=str(args.build.resolve() / ("pce-headless.exe" if os.name=="nt" else "pce-headless"))
 environment["PCE_TEST_HUC6280_PROBE"]=str(args.build.resolve() / ("pce-huc6280-vector-probe.exe" if os.name=="nt" else "pce-huc6280-vector-probe"))
 environment["PCE_TEST_BUS_PROBE"]=str(args.build.resolve() / ("pce-bus-trace-tests.exe" if os.name=="nt" else "pce-bus-trace-tests"))
+# Tests opt in to the history derivation memo with their own directory.
+environment["PCE_DERIVATION_MEMO"]="off"
 environment["SDL_AUDIODRIVER"]="dummy"
 environment["SDL_VIDEODRIVER"]="dummy"
 environment["SDL_RENDER_DRIVER"]="software"

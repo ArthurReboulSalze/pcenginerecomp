@@ -1,6 +1,7 @@
 #include "pce/firmware_services.hpp"
 #include "pce/checkpoint.hpp"
 #include <algorithm>
+#include <cstdio>
 #include <sstream>
 
 namespace pce {
@@ -6224,6 +6225,12 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     ++calls_[index(service)];
     bus.retire_service(s,0); // Cycles already advanced per modeled instruction.
 }
+void FirmwareServices::note_unreplaced(const Cpu& s) {
+    if(s.mpr[7]!=0 || s.pc<0xE000)return;
+    bool entry=s.pc<=0xE0FF && (s.pc-0xE000)%3==0;
+    for(unsigned i=0;!entry && i<firmware_service_count;++i)entry=table[i].entry==s.pc;
+    if(entry)++unreplaced_[s.pc];
+}
 std::string FirmwareServices::status_json() const {
     std::ostringstream json;json<<"{\"card\":\"super-3.0\",\"services\":{";
     bool first=true;
@@ -6231,15 +6238,28 @@ std::string FirmwareServices::status_json() const {
         json<<(first?"":",")<<'"'<<table[i].name<<"\":"<<calls_[i];first=false;
     }
     // Interrupts taken inside resumable routines, and those whose RTI has not come back yet.
-    json<<"},\"suspended\":"<<suspended_<<",\"called_out\":"<<called_out_<<",\"open_suspensions\":"<<suspensions_.size()<<'}';
+    json<<"},\"unreplaced\":"<<unreplaced_json()<<",\"suspended\":"<<suspended_<<",\"called_out\":"<<called_out_
+        <<",\"open_suspensions\":"<<suspensions_.size()<<'}';
     return json.str();
+}
+std::string FirmwareServices::unreplaced_json() const {
+    // Named when the toolkit models the routine, otherwise by its entry.
+    std::ostringstream json;json<<'{';
+    bool first=true;
+    for(const auto& [pc,count]:unreplaced_) {
+        std::string name;
+        for(unsigned i=0;i<firmware_service_count && name.empty();++i)if(table[i].entry==pc)name=table[i].name;
+        if(name.empty()) {char where[8];std::snprintf(where,sizeof where,"$%04X",pc);name=where;}
+        json<<(first?"":",")<<'"'<<name<<"\":"<<count;first=false;
+    }
+    json<<'}';return json.str();
 }
 
 FirmwareVerifier::~FirmwareVerifier() {if(active_)detach_firmware_log();}
 void FirmwareVerifier::begin(Bus& bus,Cpu& s) {
     if(active_)return; // A nested call runs inside the outer routine's real path.
     const auto service=services_.entered(s);
-    if(!service)return;
+    if(!service) {services_.note_unreplaced(s);return;}
     Active state;
     state.comparison.service=*service;state.comparison.entry=s;state.comparison.sequence=++sequence_;
     state.start=encode_checkpoint(bus,s);
@@ -6304,7 +6324,7 @@ std::string FirmwareVerifier::status_json() const {
             <<",\"interrupted\":"<<o[2]<<",\"unreturned\":"<<o[3]<<",\"called_out\":"<<o[4]<<'}';
         first=false;
     }
-    json<<"},\"open_call\":"<<(active_?"true":"false")<<'}';return json.str();
+    json<<"},\"unreplaced\":"<<services_.unreplaced_json()<<",\"open_call\":"<<(active_?"true":"false")<<'}';return json.str();
 }
 std::string firmware_comparison_json(const FirmwareComparison& c) {
     std::ostringstream json;

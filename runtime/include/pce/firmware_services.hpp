@@ -1,6 +1,7 @@
 #pragma once
 #include "pce/runtime.hpp"
 #include <array>
+#include <map>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -88,6 +89,14 @@ public:
     void drop_suspensions(std::size_t keep) {if(suspensions_.size()>keep)suspensions_.resize(keep);}
     std::uint64_t suspended() const {return suspended_;}
     std::uint64_t called_out() const {return called_out_;}
+    // Coverage (#89): count an entry into a System Card routine that this run
+    // did not declare. That means a jump-table entry ($E000-$E0FF, every three
+    // bytes) or a modelled routine or handler entry, under MPR7 = $00. With the
+    // BIOS present the real routine runs; with card data it stops. Either way
+    // the report names what the declared set misses.
+    void note_unreplaced(const Cpu&);
+    const std::map<std::uint16_t,std::uint64_t>& unreplaced() const {return unreplaced_;}
+    std::string unreplaced_json() const;
     std::string status_json() const;
 private:
     static unsigned index(FirmwareService service) {return static_cast<unsigned>(service);}
@@ -95,6 +104,7 @@ private:
     std::array<std::uint64_t,firmware_service_count> calls_{};
     std::vector<FirmwareSuspension> suspensions_;
     std::uint64_t suspended_=0, called_out_=0;
+    std::map<std::uint16_t,std::uint64_t> unreplaced_;
 };
 
 // Call-by-call comparison against the real System Card. begin() is called at an

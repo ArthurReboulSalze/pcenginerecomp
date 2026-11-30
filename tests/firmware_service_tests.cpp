@@ -316,6 +316,36 @@ void card_data_only() {
     require(b.card_data_only,"checkpoint restore dropped the card-data-only state");
     b.firmware=nullptr;
 }
+// Coverage (#89): entries into card routines the run did not declare are
+// counted by entry, named when modelled. Only entries count: not other card
+// PCs, not other MPR7 identities, not a step the deadline stops.
+void unreplaced_coverage() {
+    auto bus=machine();auto& b=*bus;
+    const auto handler=pce::firmware_service_info(pce::FirmwareService::irq_vdc).entry;
+    for(const unsigned pc:{0xE009u,0xE00Au,0xE200u,unsigned(handler)})(*b.bytes)[pc-0xE000]=0xEA;  // NOP
+    pce::FirmwareServices services;services.enable(pce::FirmwareService::ex_getver);
+    b.firmware=&services;
+    auto at=[&](std::uint16_t pc,std::uint8_t mpr7=0,std::uint64_t deadline=forever) {
+        pce::Cpu s=called(pc);s.mpr[7]=mpr7;pce::step(b,s,deadline,pce::ExecutionPolicy::hybrid);
+    };
+    at(0xE009);at(0xE009);at(0xE00A);at(0xE200);at(handler);
+    at(0xE009,0);  // Same entry again.
+    {pce::Cpu s=called(0xE009);s.ticks=10;pce::step(b,s,10,pce::ExecutionPolicy::hybrid);}  // Deadline: not run.
+    b.kind[0x10]=pce::BankKind::ram;at(0xE009,0x10);  // Another identity at the same PC.
+    b.firmware=nullptr;
+    require(services.unreplaced()==std::map<std::uint16_t,std::uint64_t>{{0xE009,3},{handler,1}},
+            "unreplaced entries counted wrongly");
+    run(b,services,called(0xE05A));
+    require(services.calls(pce::FirmwareService::ex_getver)==1 && services.unreplaced().size()==2,
+            "a declared service was counted as unreplaced");
+    const auto json=services.status_json();
+    require(json.find("\"unreplaced\":{")!=std::string::npos && json.find("\"irq_vdc\":1")!=std::string::npos,
+            "status does not report unreplaced entries by name");
+    pce::FirmwareVerifier verifier(services);
+    pce::Cpu s=called(0xE009);verifier.begin(b,s);
+    require(services.unreplaced().at(0xE009)==4,"verify mode did not count an unreplaced entry");
+    require(verifier.status_json().find("\"unreplaced\":{")!=std::string::npos,"verify status lacks unreplaced entries");
+}
 // ex_getfnt ($F13D) rejects a code outside Shift-JIS before touching any font
 // bank: A = 1, nothing written, the MPRs as they were.
 void getfnt_rejects() {
@@ -755,7 +785,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();card_data_only();boot_state_cycle();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();card_data_only();unreplaced_coverage();boot_state_cycle();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

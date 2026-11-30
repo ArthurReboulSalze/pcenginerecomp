@@ -746,10 +746,13 @@ Exit step(Bus& bus, Cpu& s, std::uint64_t deadline, ExecutionPolicy policy) {
     detail::DiscOriginScope origin_scope(bus,s);
     detail::BusTraceScope trace(bus,s);
     const auto result=[&]() {
-    if(bus.firmware) if(const auto service=bus.firmware->entered(s)) {
-        if(s.ticks>=deadline) return Exit::budget;
-        bus.firmware->replace(*service,bus,s);
-        return Exit::executed;
+    if(bus.firmware) {
+        if(const auto service=bus.firmware->entered(s)) {
+            if(s.ticks>=deadline) return Exit::budget;
+            bus.firmware->replace(*service,bus,s);
+            return Exit::executed;
+        }
+        if(s.ticks<deadline) bus.firmware->note_unreplaced(s);  // Counted once, when it runs.
     }
     if(bus.card_data_only && (Bus::physical(s,s.pc)>>13)<0x80 && bus.kind[Bus::physical(s,s.pc)>>13]==BankKind::rom) {
         char where[8];std::snprintf(where,sizeof where,"$%04X",s.pc);

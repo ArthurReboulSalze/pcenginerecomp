@@ -315,6 +315,31 @@ a route when every call is `matched` or `interrupted`, with at least one
 disc-origin discovery and branch evaluation, and its log holds at most
 1,048,576 calls.
 
+## Coverage report
+
+The TCP `status` and the final report's `firmware_services` show three things
+per run:
+
+- **Replaced:** in replace mode, the calls to each declared service.
+- **Verified:** in verify mode, each declared service's counts by result.
+- **Unreplaced:** in both modes, the entries into System Card routines that
+  the run did *not* declare.
+
+An unreplaced entry is one of these, entered under MPR7 = `$00`:
+
+- a jump-table entry (`$E000`-`$E0FF`, every three bytes);
+- the entry of a routine or interrupt handler the toolkit models.
+
+`unreplaced` maps each one to its count. It is named when the toolkit models
+the routine (for example `"irq_vdc": 3600`), and otherwise keyed by its entry
+(`"$E0F3": 2`). Only the entry instruction counts, so a routine's internal
+code and other memory identities at the same PC are not counted.
+
+With the BIOS present, those routines run the real card. That makes a BIOS run
+the way to find what a consumer's service set misses before it moves to card
+data, where the same entries stop the run. A set is complete for a route when
+its BIOS run reports `unreplaced: {}`.
+
 ## Sources and limits
 
 The routine contracts follow the System Card jump-table documentation collected

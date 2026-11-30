@@ -15,10 +15,19 @@ def _recorder_profile_contract():
     return dict(schema=1, profile='pcehawk-2.3.1', protocol='direct-recorder-block-v1')
 
 
-def body(ins: dict, immediate=None) -> tuple[str, str]:
+# Opcodes whose operands an operand-live site may read from the guard's peeks:
+# loads, stores, ALU and compares in every mode, VDC immediate stores, and
+# block transfers (their bodies already fetch every operand through the bus).
+LIVE_OPCODES = DATA_OPCODES | {0x03, 0x13, 0x23} | BLOCK_OPCODES
+OPERAND_LIVE_PROTOCOL = 'guarded_opcode_live_operands_v1'
+
+
+def body(ins: dict, immediate=None, live=False) -> tuple[str, str]:
     op, *args = ins["data"]
-    lo = args[0] if args else 0
-    word = (lo | args[1] << 8) if len(args) > 1 else lo
+    if live and op not in LIVE_OPCODES:
+        raise ValueError('Operand-live sites support data-access, ST0/ST1/ST2 and block-transfer opcodes')
+    lo = '(*operand_0)' if live else args[0] if args else 0
+    word = (lo | args[1] << 8) if len(args) > 1 and not live else lo
     next_pc = (ins["pc"] + len(ins["data"])) & 0xFFFF
     cycles = "2"
     code = ""
@@ -51,7 +60,7 @@ def body(ins: dict, immediate=None) -> tuple[str, str]:
         code += "++s.native_block_steps; s.block_bytes+=length;"
         cycles = "0" # Clocks progressed inside the operation; retire it once.
     elif op in DATA_OPCODES:
-        code, cycles = data_body(ins,immediate)
+        code, cycles = data_body(ins,immediate,live)
     elif op in BIT_BRANCH_OPCODES:
         bit = 1 << ((op >> 4) & 7)
         test = f"(bus.read(s,{0x2000|lo})&{bit}) {'!=' if op&128 else '=='} 0"
@@ -468,7 +477,8 @@ def emit_declarations(declarations_path: Path, image_path: Path, output: Path, *
         extra['scope']='source-qualified paused RAM overlay candidates and optional historical observations; snapshots and candidates are not retired execution, loader attribution, routine closure or checkpoint compatibility'
     elif compilation.declarations.format==CD_LOADS_FORMAT:
         extra['scope']='explicit offline CD direct-copy load instruction roots and optional genuine history; static declarations are not retired execution, actual loader witnesses, routine closure or checkpoint compatibility'
-    result = _emit_observations(compilation.instructions, output, compilation.provenance,
+    # Selection marks every identity at a declared operand-live site.
+    result = _emit_observations(compilation.selection()['instructions'], output, compilation.provenance,
         compilation.accounting, extra, exclude_ranges, partition_size, single_unit,
         partition_layout, native_span, source_revalidate=compilation.revalidate,operand_sharing=operand_sharing,
         declared_source=True)
@@ -516,6 +526,10 @@ def _emit_observations(instructions, output, provenance, accounting, extra, excl
     if output.exists() or output.is_symlink():
         raise ValueError('Capture emission requires a new output directory')
     supported = [ins for ins in selected if ins['data'][0] in NATIVE]
+    if not declared_source and any(ins.get('operand_live') for ins in instructions):
+        raise ValueError('Operand-live sites come only from declarations')
+    live_sites = sorted({(ins['pc'], tuple(ins['mpr']), tuple(ins['physical']), ins['data'][0])
+                         for ins in supported if ins.get('operand_live')})
     groups = [(mpr, list(items)) for mpr, items in groupby(supported, key=lambda ins: ins['mpr'])]
     preamble = ['// Generated private code-bearing source from bounded retired observations.',
                 '#include "pce/runtime.hpp"', '#include <algorithm>', 'namespace pce {',
@@ -566,7 +580,18 @@ def _emit_observations(instructions, output, provenance, accounting, extra, excl
                         translated_body_count += 1
                     else:
                         span_translated_body_count += 1
-                result += ['default: return Exit::miss;', '}', '}']
+                live = [ins for ins in candidates if ins.get('operand_live')]
+                if live:
+                    # Declared operand-live site: PC, MPRs, physical fetch identity and
+                    # opcode are guarded above; any other operand bytes run the same
+                    # translation with the operands this guard just read.
+                    statements, cycles = body(live[0], live=True)
+                    result += ['default: {', 'bus.begin_instruction(s);', statements]
+                    result.append(f'bus.retire(s,{cycles},true); if(!span.commit(bus,s,deadline)) return span.status; continue; }}'
+                                  if span else f'bus.retire(s,{cycles},true); return Exit::executed; }}')
+                    result += ['}', '}']
+                else:
+                    result += ['default: return Exit::miss;', '}', '}']
             result += ['default: return Exit::miss;', '}', '}']
         return result + ['default: return Exit::miss;', '}']
 
@@ -741,6 +766,9 @@ def _emit_observations(instructions, output, provenance, accounting, extra, excl
     manifest.update(extra)
     if operand_sharing:
         manifest['operand_sharing']=dict(schema=1,protocol='exact_admitted_immediates_v1')
+    if live_sites:
+        manifest['operand_live']=dict(schema=1,protocol=OPERAND_LIVE_PROTOCOL,sites=[
+            dict(pc=pc,mpr=list(mpr),physical=list(physical),opcode=opcode) for pc,mpr,physical,opcode in live_sites])
     if native_span:
         manifest['native_span'] = dict(schema=1, protocol='per_instruction_v1')
         manifest['native_span_translated_body_count'] = span_translated_body_count

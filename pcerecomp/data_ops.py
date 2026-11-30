@@ -5,14 +5,19 @@ Decimal arithmetic is nibble arithmetic, including non-BCD input digits.
 """
 
 
-def data_body(ins, immediate=None):
+def data_body(ins, immediate=None, live=False):
+    """``live`` reads every operand byte from the guard's own peeks (operand-live sites)."""
     op = ins["mnemonic"]
     mode = ins["mode"]
     lo = ins["data"][1]
     word = lo | (ins["data"][2] << 8) if len(ins["data"]) == 3 else lo
     if immediate is not None:
-        if mode!='imm' or immediate!='*operand_0':raise ValueError('Unsupported dynamic immediate expression')
+        if mode!='imm' or immediate!='*operand_0' or live:raise ValueError('Unsupported dynamic immediate expression')
         lo=immediate
+    if live:
+        lo = '(*operand_0)'
+        word = ('static_cast<std::uint16_t>(unsigned(*operand_0)|(unsigned(*operand_1)<<8))'
+                if len(ins["data"]) == 3 else lo)
     cycles = {"imm": 2, "zpg": 4, "zpx": 4, "zpy": 4,
               "abs": 5, "abx": 5, "aby": 5, "idx": 7, "idy": 7, "zpi": 7}[mode]
     code = f"unsigned cost={cycles}; "
@@ -22,7 +27,7 @@ def data_body(ins, immediate=None):
         code += "auto high=bus.read(s,0x2000|static_cast<std::uint8_t>(pointer+1)); "
         code += "auto address=static_cast<std::uint16_t>((low|(high<<8))" + ("+s.y" if mode == "idy" else "") + "); "
     elif mode != "imm":
-        address = {"zpg": str(0x2000 | lo), "zpx": f"0x2000|static_cast<std::uint8_t>({lo}+s.x)",
+        address = {"zpg": f"(0x2000|{lo})" if live else str(0x2000 | lo), "zpx": f"0x2000|static_cast<std::uint8_t>({lo}+s.x)",
                    "zpy": f"0x2000|static_cast<std::uint8_t>({lo}+s.y)", "abs": str(word),
                    "abx": f"static_cast<std::uint16_t>({word}+s.x)",
                    "aby": f"static_cast<std::uint16_t>({word}+s.y)"}[mode]

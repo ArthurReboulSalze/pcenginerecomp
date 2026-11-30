@@ -328,8 +328,23 @@ class AdmittedCompilation:
             unsupported_declarations=len(unsupported & declared))
         result = dict(counts=counts,
                       exclusions=[dict(start=start, length=length) for start, length in ranges])
+        # Declared operand-live sites mark every selected identity at the same
+        # PC, MPRs, physical fetch and opcode, declared or observed alike.
+        rows = getattr(self.declarations, '_instructions', None)
+        live = {site_key(item) for item in (self.declarations.instructions if rows is None else rows)
+                if item.get('operand_live')}
+        chosen = [item for item in selected if item['data'][0] in NATIVE]
+        sites = sorted({site_key(item) for item in chosen if site_key(item) in live})
+        if sites:
+            result['operand_live_sites'] = [dict(pc=pc, mpr=list(mpr), physical=list(physical), opcode=opcode)
+                                            for pc, mpr, physical, opcode in sites]
         if include_instructions:
             result['instructions'] = deepcopy(selected)
+            for item in result['instructions']:
+                if site_key(item) in live and item['data'][0] in NATIVE:
+                    item['operand_live'] = True
+                else:
+                    item.pop('operand_live', None)
         return result
 
     def selection(self, exclude_ranges=()):
@@ -337,6 +352,11 @@ class AdmittedCompilation:
 
     def counts(self, exclude_ranges=()):
         return self._selection(exclude_ranges, include_instructions=False)['counts']
+
+
+def site_key(item):
+    """Operand-live site identity: logical PC, all MPRs, physical fetch and opcode."""
+    return item['pc'], tuple(item['mpr']), tuple(item['physical']), item['data'][0]
 
 
 def load_compilation(declarations_path, image_path=None, *, observation_history=None, source_images=None):

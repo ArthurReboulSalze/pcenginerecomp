@@ -73,6 +73,39 @@ wrong media or TOC and uncertain/extra fields. Decompression, relocation,
 interleaving, ordered overwrites, Arcade/Super RAM destinations, file-table
 inference, script pointers and guessed entries are unsupported in v1.
 
+### Operand-live sites
+
+Games rewrite some operands at run time: a patched table base, a patched
+immediate, the arguments of a block transfer. Each rewrite is a distinct
+instruction identity, so without help every variant has to be observed before
+it can be compiled, and none can be declared from the disc. A group can instead
+list those roots as operand-live sites:
+
+```json
+"operand_live": [{"pc": 16384, "opcode": 185}, {"pc": 16387, "opcode": 169}]
+```
+
+Each site must be one of the group's roots (sorted, unique) and carries no
+operand bytes. Its opcode must equal the authenticated disc byte at that PC and
+be a load, store, ALU or compare in any addressing mode, an `ST0`/`ST1`/`ST2`
+immediate, or a block transfer. Control flow (branches, `JMP`, `JSR`) is not
+live-capable: a changed target is a dispatch question, and those variants stay
+observed identities. Sites require single-instruction roots, not an analysis
+policy.
+
+Generated code keeps the normal guard: logical PC, all eight MPRs and the
+physical fetch address of every byte, and the opcode byte. Operand bytes the
+declarations or the history already cover run their exact bodies. Any other
+operand bytes at a live site run the same translation with the operands the
+guard just read, with the same interpreter semantics, cycles and flags. A changed
+opcode still misses, and so does a changed operand at an ordinary site. History
+variants at a live site are marked live as well.
+
+The module manifest records the emitted sites as `operand_live` (`schema` 1,
+protocol `guarded_opcode_live_operands_v1`, each site's `pc`, `mpr`, `physical`
+and `opcode`). The native catalogue re-derives them from the declarations and
+refuses any disagreement. Maps without sites emit exactly as before.
+
 ## Declare, emit and prepare
 
 ```sh

@@ -96,6 +96,14 @@ _DECLARED_EMITTER_SOURCES = _DECLARED_EMITTER_SOURCES | {_LF_MANIFEST_EMITTER_SH
 _SOURCE_SET_EMITTER_SOURCES = _SOURCE_SET_EMITTER_SOURCES | {_LF_MANIFEST_EMITTER_SHA}
 _OVERLAY_EMITTER_SOURCES = _OVERLAY_EMITTER_SOURCES | {_LF_MANIFEST_EMITTER_SHA}
 _CD_LOADS_EMITTER_SOURCES = _CD_LOADS_EMITTER_SOURCES | {_LF_MANIFEST_EMITTER_SHA}
+# Declared operand-live sites add a guarded default body per site that reads the
+# operands its own guard peeked. Without declared sites emission is unchanged.
+_OPERAND_LIVE_EMITTER_SHA = '61c41268d0ce5a158edbccb0b01c17cc63ad59ffdf338651377a217fefee376f'
+_EMITTER_SOURCES[_OPERAND_LIVE_EMITTER_SHA] = 'observed-abi29-separated-fetch-v1'
+_DECLARED_EMITTER_SOURCES = _DECLARED_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
+_SOURCE_SET_EMITTER_SOURCES = _SOURCE_SET_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
+_OVERLAY_EMITTER_SOURCES = _OVERLAY_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
+_CD_LOADS_EMITTER_SOURCES = _CD_LOADS_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
 _BUS_TRACE_CONTRACT = dict(schema=1, profile='software-access-callback-v1', code_fetch='separate-v1')
 _RECORDER_PROFILE_CONTRACT = dict(schema=1, profile='pcehawk-2.3.1', protocol='direct-recorder-block-v1')
 _NATIVE_SHA = '6951ccf25b9c079dad86a31f937af81afadae0e28add5e7635da58ca9934e6fd'
@@ -686,7 +694,8 @@ def _load_declared_catalog(files, native, selection_source, manifest_path, manif
         'excluded_observations', 'excluded_retired_hits', 'unsupported_observations',
         'guards', 'unsupported_policy', 'scope'}
     optional = {'partition_layout', 'pc_bucket_size', 'partition_identity', 'unshared_partition_count', 'shared_part_count',
-                'native_span', 'native_span_translated_body_count', 'bus_trace','operand_sharing','recorder_profile'}
+                'native_span', 'native_span_translated_body_count', 'bus_trace','operand_sharing','recorder_profile',
+                'operand_live'}
     allowed = base_fields | optional | set(compilation.provenance) | set(compilation.accounting) | set(counts)
     if set(manifest)-allowed:
         raise ValueError('Unsupported declared module manifest fields')
@@ -694,6 +703,13 @@ def _load_declared_catalog(files, native, selection_source, manifest_path, manif
         raise ValueError('Module scope requires a bounded string')
     artifacts = _artifacts(files, manifest_path, manifest)
     _layout(manifest, emitted, artifacts)
+    # Declared operand-live sites are admitted from the declarations, never the manifest.
+    from .emitter import OPERAND_LIVE_PROTOCOL
+    sites = compilation.selection(exclusions).get('operand_live_sites')
+    if sites:
+        _expect(manifest, 'operand_live', dict(schema=1, protocol=OPERAND_LIVE_PROTOCOL, sites=sites))
+    elif 'operand_live' in manifest:
+        raise ValueError('Operand-live manifest sites disagree with the declarations')
     compilation.revalidate()
     files.finish()
     compilation.revalidate()

@@ -117,7 +117,8 @@ def _map(document):
         raise ValueError('CD load maps require one to 256 alternative groups')
     group_ids, total, roots = set(), 0, 0
     for group in groups:
-        _fields(group, {'id', 'mpr', 'loads', 'roots'}, 'CD load group')
+        if type(group) is not dict or not {'id', 'mpr', 'loads', 'roots'} <= set(group) <= {'id', 'mpr', 'loads', 'roots', 'operand_live'}:
+            raise ValueError('Invalid CD load group fields')
         name = _identifier(group['id'], 'CD group ID')
         if name in group_ids:
             raise ValueError('Duplicate CD load group ID')
@@ -132,6 +133,19 @@ def _map(document):
             integer(pc, 65535, 'CD root logical PC')
         if group['roots'] != sorted(set(group['roots'])):
             raise ValueError('CD root PCs must be sorted and unique within each group')
+        if 'operand_live' in group:
+            # Self-modified operand sites: a root whose opcode is the disc byte but
+            # whose operand bytes are runtime data. Numbers only, never operand bytes.
+            sites = group['operand_live']
+            if type(sites) is not list or not sites:
+                raise ValueError('CD operand-live sites require a nonempty list')
+            for site in sites:
+                _fields(site, {'pc', 'opcode'}, 'CD operand-live site')
+                integer(site['pc'], 65535, 'CD operand-live logical PC')
+                integer(site['opcode'], 255, 'CD operand-live opcode')
+            pcs = [site['pc'] for site in sites]
+            if pcs != sorted(set(pcs)) or not set(pcs) <= set(group['roots']):
+                raise ValueError('CD operand-live sites must be sorted, unique and among the group roots')
         roots += len(group['roots'])
         if roots > MAX_ROOTS:
             raise ValueError('CD root count exceeds its bound; no roots dropped')
@@ -422,6 +436,8 @@ def _derive(document, images, store, analysis=None, resident=None):
                 load, offset = location(logical)
                 return buffers[load['id']][offset]
             group_roots = []
+            if analysis is not None and 'operand_live' in group:
+                raise ValueError('Operand-live sites require single-instruction roots, not an analysis policy')
             if analysis is not None:
                 from .ram_cd_analysis import derive
                 vectors = analysis.get('vector_ranges', [])
@@ -500,6 +516,7 @@ def _derive(document, images, store, analysis=None, resident=None):
                 diagnostics.extend(dict(group=group['id'], **row) for row in graph['unresolved'])
                 members.append(dict(id=group['id'], mpr=group['mpr'], loads=loads, roots=group_roots, analysis=graph))
                 continue
+            live = {site['pc']: site['opcode'] for site in group.get('operand_live', [])}
             for pc in group['roots']:
                 instruction = decode(read, pc, tuple(group['mpr']))
                 fetch = []
@@ -507,9 +524,17 @@ def _derive(document, images, store, analysis=None, resident=None):
                     load, offset = location((pc + i) & 65535)
                     fetch.append(dict(load=load['id'], offset=offset, disc_byte_offset=load['lba'] * 2048 + load['byte_offset'] + offset))
                 root = dict(group=group['id'], pc=pc, mpr=list(group['mpr']), fetch=fetch)
+                report = instruction.report() | dict(mpr=tuple(group['mpr']))
+                if pc in live:
+                    from .emitter import LIVE_OPCODES
+                    if instruction.data[0] != live[pc]:
+                        raise ValueError('CD operand-live opcode disagrees with the authenticated disc byte')
+                    if instruction.data[0] not in LIVE_OPCODES:
+                        raise ValueError('Operand-live sites support data-access, ST0/ST1/ST2 and block-transfer opcodes')
+                    root['operand_live'] = True
+                    report['operand_live'] = True
                 roots.append(root)
                 group_roots.append(root)
-                report = instruction.report() | dict(mpr=tuple(group['mpr']))
                 union[instruction_key(report)] = report
                 membership += 1
                 for row in _diagnostics(dict(pc=pc, mpr=group['mpr'], selector=0), report, 'standard'):

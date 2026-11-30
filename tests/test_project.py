@@ -720,6 +720,47 @@ wall_seconds = 5
         wrapper = (output / "source/CMakeLists.txt").read_text()
         self.assertIn(' MANIFEST "' + (self.root / "module.json").as_posix() + '"', wrapper)
 
+    def test_rebuild_in_place_replaces_the_receipt_from_new_outputs(self):
+        output = self.root / "rebuilt"
+        version = {"bytes": b"first"}
+        actual_run = subprocess.run
+        def execute(command, **kwargs):  # Authored stand-in for CMake configure and build.
+            if command[0] != "cmake":
+                return actual_run(command, **kwargs)
+            binary_dir = Path(command[command.index("-B") + 1]) if "-B" in command else Path(command[2])
+            binary_dir.mkdir(parents=True, exist_ok=True)
+            if "--build" in command:
+                if version["bytes"] is None:
+                    raise subprocess.CalledProcessError(1, command)
+                (binary_dir / "bin").mkdir(exist_ok=True)
+                (binary_dir / "bin" / ("pce-consumer.exe" if os.name == "nt" else "pce-consumer")).write_bytes(version["bytes"])
+            return subprocess.CompletedProcess(command, 0)
+        with patch.object(project.subprocess, "run", side_effect=execute):
+            first = project.build(self.descriptor, output, allow_revision_override=True)
+            with self.assertRaisesRegex(ValueError, "rebuild one in place"):
+                project.build(self.descriptor, output, allow_revision_override=True)
+            version["bytes"] = b"second"
+            second = project.build(self.descriptor, output, allow_revision_override=True, rebuild=True)
+            self.assertNotEqual(first["binary_sha256"], second["binary_sha256"])
+            stored = json.loads((output / "build-receipt.json").read_text())
+            self.assertEqual(stored["binary_sha256"], project.sha256(Path(second["binary"])))
+            with self.assertRaisesRegex(ValueError, "desktop choice"):
+                project.build(self.descriptor, output, allow_revision_override=True, rebuild=True, desktop=True)
+            version["bytes"] = None  # An interrupted rebuild leaves no receipt to bless stale outputs.
+            with self.assertRaises(subprocess.CalledProcessError):
+                project.build(self.descriptor, output, allow_revision_override=True, rebuild=True)
+            self.assertFalse((output / "build-receipt.json").exists())
+            with self.assertRaisesRegex(ValueError, "completed build directory"):
+                project.build(self.descriptor, output, allow_revision_override=True, rebuild=True)
+            cached = self.root / "cached"
+            (cached / "source").mkdir(parents=True); (cached / "build").mkdir()
+            (cached / "source/CMakeLists.txt").write_text("authored")
+            (cached / "build-receipt.json").write_text(json.dumps(dict(schema=1, kind="pce-consumer-build", desktop=False, cache={})))
+            with self.assertRaisesRegex(ValueError, "only a plain consumer build"):
+                project.build(self.descriptor, cached, allow_revision_override=True, rebuild=True)
+        with self.assertRaises(ValueError):
+            project.build(self.descriptor, output, allow_revision_override=True, rebuild=True, recoverable=True)
+
     def test_valid_identity_and_paths_independent_of_cwd(self):
         old = Path.cwd()
         try:

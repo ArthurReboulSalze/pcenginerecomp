@@ -148,7 +148,20 @@ available native generator. Explicit package/toolchain paths may be passed as
 `CMAKE_TOOLCHAIN_FILE`. The interface does not fetch them. These paths and
 configure/build commands appear in the build receipt; a controlled build
 environment remains the consumer's responsibility. Build output uses at most
-two parallel compiler jobs. Choose a new build directory for each build.
+two parallel compiler jobs. Choose a new build directory for each build, or
+rebuild a completed one in place with `--rebuild` (`build(..., rebuild=True)`).
+
+A rebuild reuses only a plain build directory: not a package cache or a
+recoverable build, and with the same `--desktop` choice. It:
+
+1. deletes the old receipt, so an interrupted rebuild leaves none;
+2. regenerates the CMake configuration;
+3. lets the build tool recompile only what changed;
+4. writes a new receipt from the new outputs.
+
+After a toolkit-only change, keep the SDK checkout at the same path. Then the
+consumer's generated module, usually the bulk of the work, recompiles only if
+a header it includes changed.
 
 An opt-in [verified package cache](BUILD_CACHE.md) can reuse an identical
 Windows x64 LLVM-MinGW/Ninja executable/DLL package. Every request freshly

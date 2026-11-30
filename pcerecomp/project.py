@@ -879,9 +879,13 @@ def _cmake_path(path):
 def build(descriptor: Path, build_dir: Path, *, allow_revision_override=False,
           generator=None, desktop=False, cmake_args=(), cache_root=None,
           cache_toolchain_root=None, cache_dependency_roots=(), recoverable=False,
-          recovery_toolchain_root=None, recovery_dependency_roots=()) -> dict:
+          recovery_toolchain_root=None, recovery_dependency_roots=(), rebuild=False) -> dict:
     if type(recoverable) is not bool:
         raise ValueError('recoverable must be boolean')
+    if type(rebuild) is not bool:
+        raise ValueError('rebuild must be boolean')
+    if rebuild and (recoverable or cache_root is not None):
+        raise ValueError('Rebuild reuses a plain build directory, not a cache or recoverable producer')
     if recoverable:
         if cache_root is not None or cache_toolchain_root is not None or cache_dependency_roots:
             raise ValueError('Recoverable builds and package-cache builds are separate producers')
@@ -897,8 +901,10 @@ def build(descriptor: Path, build_dir: Path, *, allow_revision_override=False,
         raise ValueError('Recovery input roots require --recoverable')
     project = verify(descriptor, allow_revision_override=allow_revision_override)
     build_dir = build_dir.resolve()
-    if build_dir.exists():
-        raise ValueError("Build directory exists; choose a new directory")
+    if rebuild:
+        _previous_plain_build(build_dir, desktop)
+    elif build_dir.exists():
+        raise ValueError("Build directory exists; choose a new directory, or rebuild one in place")
     if type(desktop) is not bool:
         raise ValueError("desktop must be boolean")
     if desktop and project["config"]["runtime"]["video"] != "continuous":
@@ -915,8 +921,33 @@ def build(descriptor: Path, build_dir: Path, *, allow_revision_override=False,
             cache_toolchain_root=cache_toolchain_root, cache_dependency_roots=cache_dependency_roots)
     if 'title_adapter' in project['config']:
         raise ValueError('Title adapters require the audited package-cache or recoverable build producer')
+    if rebuild:
+        # The old receipt goes first: an interrupted rebuild leaves no receipt
+        # that could bless outputs it did not finish.
+        (build_dir/'build-receipt.json').unlink()
     return _compile_build(project, build_dir, allow_revision_override=allow_revision_override,
-                          generator=generator, desktop=desktop, cmake_args=cmake_args)
+                          generator=generator, desktop=desktop, cmake_args=cmake_args, rebuild=rebuild)
+
+
+def _previous_plain_build(build_dir, desktop):
+    """An in-place rebuild reuses only a completed plain build of the same kind.
+
+    The build tool decides what to recompile, the CMake configuration is
+    regenerated, and the new receipt is computed from the new outputs, so a
+    receipt never vouches for a file the rebuild did not produce or check.
+    """
+    receipt = build_dir/'build-receipt.json'
+    if not (build_dir/'source/CMakeLists.txt').is_file() or not (build_dir/'build').is_dir() or not receipt.is_file():
+        raise ValueError('Rebuild requires a completed build directory with its receipt')
+    try:
+        previous = json.loads(receipt.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise ValueError('Rebuild requires a readable build receipt') from error
+    if (type(previous) is not dict or previous.get('kind') != 'pce-consumer-build' or previous.get('schema') != 1
+            or 'incremental' in previous or 'cache' in previous or 'recovery' in previous):
+        raise ValueError('Rebuild reuses only a plain consumer build')
+    if previous.get('desktop') is not desktop:
+        raise ValueError("Rebuild keeps the previous build's desktop choice")
 
 
 def resume(descriptor: Path, build_dir: Path, *, allow_revision_override=False) -> dict:
@@ -927,16 +958,16 @@ def resume(descriptor: Path, build_dir: Path, *, allow_revision_override=False) 
 
 
 def _compile_build(project, build_dir, *, allow_revision_override, generator, desktop,
-                   cmake_args, cache_context=None):
+                   cmake_args, cache_context=None, rebuild=False):
     commands = _configure_build(project, build_dir, generator=generator, desktop=desktop,
-                                cmake_args=cmake_args, cache_context=cache_context)
+                                cmake_args=cmake_args, cache_context=cache_context, rebuild=rebuild)
     return _compile_configured(project, build_dir, allow_revision_override=allow_revision_override,
         desktop=desktop, commands=commands, cache_context=cache_context)
 
 
-def _configure_build(project, build_dir, *, generator, desktop, cmake_args, cache_context=None):
+def _configure_build(project, build_dir, *, generator, desktop, cmake_args, cache_context=None, rebuild=False):
     wrapper = build_dir / "source"
-    wrapper.mkdir(parents=True)
+    wrapper.mkdir(parents=True, exist_ok=rebuild)
     adapter = ''
     if 'title_adapter' in project['config']:
         adapter = (f" TITLE_ADAPTER {_cmake_path(project['files']['title_adapter_source'])}"
@@ -2025,6 +2056,8 @@ def main(argv=None):
             sub.add_argument('--recoverable', action='store_true')
             sub.add_argument('--recovery-toolchain-root', type=Path)
             sub.add_argument('--recovery-dependency-root', type=Path, action='append', default=[])
+            sub.add_argument('--rebuild', action='store_true',
+                             help='rebuild a completed plain build directory in place; only changed units recompile')
         if name in ("run", "launch-plan"):
             sub.add_argument("--display-mode", choices=("integer", "square", "4:3", "16:9"))
             sub.add_argument("--display-filter", choices=("nearest", "linear"))
@@ -2102,7 +2135,7 @@ def main(argv=None):
                            cache_root=args.cache_root, cache_toolchain_root=args.cache_toolchain_root,
                            cache_dependency_roots=args.cache_dependency_root, recoverable=args.recoverable,
                            recovery_toolchain_root=args.recovery_toolchain_root,
-                           recovery_dependency_roots=args.recovery_dependency_root)
+                           recovery_dependency_roots=args.recovery_dependency_root, rebuild=args.rebuild)
         elif args.command == 'resume':
             result = resume(args.descriptor, args.build_dir,
                             allow_revision_override=args.allow_revision_override)

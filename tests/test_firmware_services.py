@@ -49,7 +49,7 @@ class FirmwareServiceAdmissionTests(unittest.TestCase):
         cases = [self.declared.replace('"super-3.0"', '"standard-2.0"'),
                  self.declared.replace('["ma_mul8u", "ex_dspon"]', '[]'),
                  self.declared.replace('["ma_mul8u", "ex_dspon"]', '["ma_mul8u", "ma_mul8u"]'),
-                 self.declared.replace('["ma_mul8u", "ex_dspon"]', '["cd_read"]'),
+                 self.declared.replace('["ma_mul8u", "ex_dspon"]', '["no_such_service"]'),
                  self.declared.replace('["ma_mul8u", "ex_dspon"]', '"ma_mul8u"'),
                  self.declared.replace('["ma_mul8u", "ex_dspon"]', '["ma_mul8u", 3]'),
                  self.declared + 'extra = true\n',

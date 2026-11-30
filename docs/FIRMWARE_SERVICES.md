@@ -104,7 +104,12 @@ earlier buttons before the replacement runs.
 | `$E02D` | `cd_fade` | The fade command, A bits 0-3, to `$180F` |
 | `$E042` | `ad_stop` | Stops ADPCM playback (clears `$1802` bits 2-3 and `$180D` bits 5-6) and its state at `$229D-$22A0`, `$22A5` |
 | `$E045` | `ad_stat` | X = busy (`$180C` bit 0, else `$1803` bit 2), A = playing (`$180D` bit 5, else `$180C` bit 3) |
+| `$E006` | `cd_base` | Base sectors at `$2274`/`$2277` (`_cl` bits 1/0 keep each): LBA `_al:_ah:_bl` (`_bh` = 0), BCD MSF (`_bh` bit 6, converted in card bank 1), or the start of track `_al` from the drive's TOC. Resumable |
+| `$E009` | `cd_read` | Sector `_cl:_ch:_dl` (plus the base `cd_base` set) by type `_dh`: 0 `_ax` bytes to CPU memory at `_bx`; 2-6 `_al` sectors to bank `_bl` mapped at MPR `_dh`; `$FE` `_ax` bytes / `$FF` `_al` sectors to VRAM at `_bx`; A = 0 or the drive's error. Resumable |
+| `$E012` | `cd_play` | CD-DA from `_al:_ah:_bl` to `_cl:_ch:_dl`, each as LBA, MSF or track by bits 6-7 of `_bh`/`_dh`; `_dh` bits 0-2 the play mode. Resumable |
+| `$E033` | `ad_trans` | `_al` sectors from `_cl:_ch:_dl` into ADPCM RAM at `_bx` (`_dh` nonzero continues at the current address); A = 4 while ADPCM is busy. Resumable |
 | `$E036` | `ad_read` | `_ax` bytes of ADPCM RAM at `_cx` to `_bx`: `_dh` = 0 CPU memory, `$FF` VRAM, 1-6 bank `_bl` mapped at MPR `_dh`; other `_dh` returns A = `$22`. Resumable |
+| `$E03F` | `ad_cplay` | Streams `_al:_ah:_bl` sectors from `_cl:_ch:_dl` at rate `_dh`: the first 32 through `ad_trans`, then playback, continued by the card's interrupt handler. Resumable |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -115,8 +120,10 @@ its stack pushes, setup cycles and per-byte device timing. Milestone 1 covered t
 first eight routines; milestone 2 adds the VDC and VCE routines; milestone 3 adds
 `ma_div16u`, `ex_joysns` and the backup-RAM routines Ys III calls; milestone 4
 starts with the CD/ADPCM routines that never wait on the drive. Routines that wait on the
-drive or ADPCM with interrupts enabled are resumable (below); `ad_read` is the
-first, and `cd_base`, `cd_read`, `cd_play`, `ad_trans` and `ad_cplay` follow.
+drive or ADPCM with interrupts enabled are resumable (below); All six (`cd_base`,
+`cd_read`, `cd_play`, `ad_trans`, `ad_read`, `ad_cplay`) share one table of 1,229
+card instructions (65 of them in card bank 1, which `cd_base` maps at MPR6), and
+the shared instruction layer reproduces the interpreter's decimal-mode `ADC`/`SBC`.
 PSG routines, `ex_vsync`, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
@@ -179,7 +186,7 @@ JSONL record with `result`:
 | `matched` | Identical effect |
 | `mismatched` | The first differing field in `difference`, with both access lists |
 | `interrupted` | The real routine took an interrupt; not comparable, not counted as verified |
-| `unreturned` | No return within the step bound |
+| `unreturned` | No return within the step bound (20,000,000 interpreted steps) |
 
 The final report's `firmware_services` carries the per-service counts. A
 consumer qualifies its service set on its own routes: a service is verified for

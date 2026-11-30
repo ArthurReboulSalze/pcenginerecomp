@@ -105,6 +105,23 @@ call. In replace mode all 28 VBlank interrupts were taken inside replaced
 state as the real BIOS run, including ticks, interrupt count and a checksum of
 every destination.
 
+`cd_read`, `ad_trans`, `ad_cplay`, `cd_base` and `cd_play` complete the
+CD/ADPCM routines Ys III calls (39 services). They share one table of 1,229
+card instructions, 65 of them in card bank 1, with decimal-mode `ADC`/`SBC` as
+the interpreter does it. On an authored 64-sector MODE1/2048 disc the private driver read
+to CPU memory (whole, multi-sector and partial sectors), to VRAM by sectors and
+by bytes, and to a bank mapped at MPR3, with VBlank interrupts enabled after
+the first call. The uninterrupted call matched call by call; in replace mode all
+174 VBlank interrupts were taken inside replaced `cd_read` calls and resumed,
+and the run ends in the identical final host state, including a checksum of
+every destination. A read past the end of the disc never returns on the real
+card (it retries the failing sector), and the replacement does the same.
+The same driver, extended with an audio track, then exercised `ad_trans`
+(fresh and continuing), `ad_cplay`, `cd_base` in LBA, BCD MSF and track modes,
+and `cd_play` by LBA and by track: all uninterrupted calls matched, and in
+replace mode 477 of the run's 1,452 VBlank interrupts were taken inside the
+replaced routines and resumed, ending in the identical final host state.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

@@ -14,7 +14,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},{"ex_scrmod",0xE06F},{"ex_colorcmd",0xE0E4},
     {"ma_div16u",0xE0C9},{"ex_joysns",0xE063},
     {"bm_free",0xE04B},{"bm_read",0xE04E},{"bm_write",0xE051},{"bm_files",0xE057},
-    {"cd_fade",0xE02D},{"ad_stop",0xE042},{"ad_stat",0xE045},{"ad_read",0xE036},
+    {"cd_fade",0xE02D},{"ad_stop",0xE042},{"ad_stat",0xE045},{"ad_read",0xE036},{"cd_read",0xE009},{"ad_trans",0xE033},{"ad_cplay",0xE03F},{"cd_base",0xE006},{"cd_play",0xE012},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -530,16 +530,34 @@ struct Ops {
     void sta_idy(std::uint8_t z) {store(idy(z),s.a,7);}
     void sta_zpi(std::uint8_t z) {store(ptr(z),s.a,7);}
     void stz_zp(std::uint8_t z) {store(zp_addr(z),0,4);}
-    void adc_imm(std::uint8_t v) {r.adc(v);r.charge(2);}
-    void adc_zp(std::uint8_t z) {r.adc(r.read(zp_addr(z)));r.charge(4);}
-    void adc_abs(std::uint16_t a) {r.adc(r.read(a));r.charge(5);}
-    void adc_idy(std::uint8_t z) {r.adc(r.read(idy(z)));r.charge(7);}
-    void adc_zpi(std::uint8_t z) {r.adc(r.read(ptr(z)));r.charge(7);}
-    void sbc_imm(std::uint8_t v) {r.sbc(v);r.charge(2);}
-    void sbc_zp(std::uint8_t z) {r.sbc(r.read(zp_addr(z)));r.charge(4);}
-    void sbc_abs(std::uint16_t a) {r.sbc(r.read(a));r.charge(5);}
-    void sbc_idy(std::uint8_t z) {r.sbc(r.read(idy(z)));r.charge(7);}
-    void sbc_zpi(std::uint8_t z) {r.sbc(r.read(ptr(z)));r.charge(7);}
+    // ADC/SBC as the interpreter: in decimal mode (D) one more cycle, a BCD
+    // adjusted sum, C from it and V left unchanged.
+    void arith(std::uint8_t operand,bool subtract,unsigned cycles) {
+        const unsigned left=s.a,right=subtract ? operand^255U:operand,carry=(s.p&C) ? 1:0;
+        int sum=static_cast<int>(left+right+carry);
+        if(s.p&D) {
+            ++cycles;
+            int low=static_cast<int>((left%16)+(right%16)+carry);
+            if(subtract) {if(low<16)low-=6;}
+            else if(low>9)low+=6;
+            sum=static_cast<int>((left&0xF0)+(right&0xF0))+(low>15 ? 16:0)+(low&15);
+            if(subtract) {if(sum<256)sum-=96;}
+            else if(sum>159)sum+=96;
+        } else {
+            r.flag(V,(~(left^right)&(left^static_cast<unsigned>(sum))&0x80)!=0);
+        }
+        r.flag(C,sum>255);s.a=static_cast<std::uint8_t>(sum);s.nz(s.a);r.charge(cycles);
+    }
+    void adc_imm(std::uint8_t v) {arith(v,false,2);}
+    void adc_zp(std::uint8_t z) {arith(r.read(zp_addr(z)),false,4);}
+    void adc_abs(std::uint16_t a) {arith(r.read(a),false,5);}
+    void adc_idy(std::uint8_t z) {arith(r.read(idy(z)),false,7);}
+    void adc_zpi(std::uint8_t z) {arith(r.read(ptr(z)),false,7);}
+    void sbc_imm(std::uint8_t v) {arith(v,true,2);}
+    void sbc_zp(std::uint8_t z) {arith(r.read(zp_addr(z)),true,4);}
+    void sbc_abs(std::uint16_t a) {arith(r.read(a),true,5);}
+    void sbc_idy(std::uint8_t z) {arith(r.read(idy(z)),true,7);}
+    void sbc_zpi(std::uint8_t z) {arith(r.read(ptr(z)),true,7);}
     void ora_zp(std::uint8_t z) {s.a|=r.read(zp_addr(z));s.nz(s.a);r.charge(4);}
     void ora_abs(std::uint16_t a) {s.a|=r.read(a);s.nz(s.a);r.charge(5);}
     void ora_idy(std::uint8_t z) {s.a|=r.read(idy(z));s.nz(s.a);r.charge(7);}
@@ -606,6 +624,42 @@ struct Ops {
         if(mask)s.mpr_latch=s.a;
         r.charge(5);
     }
+    std::uint16_t zpx_addr(std::uint8_t z) const {return zp_addr(static_cast<std::uint8_t>(z+s.x));}
+    std::uint16_t abx(std::uint16_t a) const {return static_cast<std::uint16_t>(a+s.x);}
+    std::uint16_t aby(std::uint16_t a) const {return static_cast<std::uint16_t>(a+s.y);}
+    void lda_zpx(std::uint8_t z) {load(zpx_addr(z),4);}
+    void lda_abx(std::uint16_t a) {load(abx(a),5);}
+    void lda_aby(std::uint16_t a) {load(aby(a),5);}
+    void sta_zpx(std::uint8_t z) {store(zpx_addr(z),s.a,4);}
+    void sta_abx(std::uint16_t a) {store(abx(a),s.a,5);}
+    void sta_aby(std::uint16_t a) {store(aby(a),s.a,5);}
+    void stz_abx(std::uint16_t a) {store(abx(a),0,5);}
+    void adc_aby(std::uint16_t a) {arith(r.read(aby(a)),false,5);}
+    void ldx_abs(std::uint16_t a) {s.x=r.read(a);s.nz(s.x);r.charge(5);}
+    // BIT #imm: N/V from the operand, Z from operand & A (2 cycles).
+    void bit_imm(std::uint8_t v) {
+        s.p=static_cast<std::uint8_t>((s.p&~(N|V|Z))|(v&0xC0)|((v&s.a)==0 ? Z:0));r.charge(2);
+    }
+    // TST #imm,abs: N/V from memory, Z from imm & memory (8 cycles).
+    void tst_abs(std::uint8_t v,std::uint16_t a) {
+        const auto value=r.read(a);
+        s.p=static_cast<std::uint8_t>((s.p&~(N|V|Z))|(value&0xC0)|((value&v)==0 ? Z:0));r.charge(8);
+    }
+    void clx() {s.x=0;r.charge(2);}
+    void ina() {++s.a;s.nz(s.a);r.charge(2);}
+    void inx() {++s.x;s.nz(s.x);r.charge(2);}
+    void nop() {r.charge(2);}
+    void tay() {r.tay();}
+    void plx() {s.x=r.pull();s.nz(s.x);r.charge(4);}
+    void sed() {r.flag(D,true);r.charge(2);}
+    void cld() {r.flag(D,false);r.charge(2);}
+    void shift(std::uint16_t address,bool rotate,unsigned cycles) {  // ASL/ROL memory
+        const auto value=r.read(address);const bool carry=(s.p&C)!=0;
+        const auto result=static_cast<std::uint8_t>((value<<1)|(rotate && carry ? 1:0));
+        r.flag(C,(value&0x80)!=0);s.nz(result);store(address,result,cycles);
+    }
+    void asl_zp(std::uint8_t z) {shift(zp_addr(z),false,6);}
+    void rol_zp(std::uint8_t z) {shift(zp_addr(z),true,6);}
     bool z() const {return (s.p&Z)!=0;}
     bool c() const {return (s.p&C)!=0;}
     bool n() const {return (s.p&N)!=0;}
@@ -894,6 +948,13 @@ struct Card : Ops {
     Next bmi(std::uint16_t t,std::uint16_t f) {return branch(n(),t,f);}
     Next bpl(std::uint16_t t,std::uint16_t f) {return branch(!n(),t,f);}
     Next bra(std::uint16_t t) {r.branch(true);return t;}
+    // BBSn/BBRn zp,rel: 8 cycles taken, 6 not.
+    Next bbs(unsigned bit,std::uint8_t z,std::uint16_t t,std::uint16_t f) {
+        const bool take=((r.read(zp_addr(z))>>bit)&1)!=0;r.charge(take ? 8:6);return take ? t:f;
+    }
+    Next bbr(unsigned bit,std::uint8_t z,std::uint16_t t,std::uint16_t f) {
+        const bool take=((r.read(zp_addr(z))>>bit)&1)==0;r.charge(take ? 8:6);return take ? t:f;
+    }
     Next jmp(std::uint16_t t) {r.charge(4);return t;}
     Next jsr(std::uint16_t at,std::uint16_t t) {r.call(static_cast<std::uint16_t>(at+2),7);++depth;return t;}
     Next bsr(std::uint16_t at,std::uint16_t t) {r.call(static_cast<std::uint16_t>(at+1),8);++depth;return t;}
@@ -932,13 +993,992 @@ template<class Step> bool run_card(Card& c,std::uint16_t pc,Step step) {
     }
 }
 
-// ad_read ($F420): _cx bytes of ADPCM RAM at _ax to _bx. _dh selects the
-// target: 0 CPU memory at _bx, $FF VRAM at _bx (VDC data ports), 1-6 the bank
-// _bl mapped at MPR _dh (through the $228E stub); anything else returns A=$22.
-// Each byte waits for the ADPCM busy flag ($180C bit 7) with interrupts enabled.
-Card::Next ad_read_step(Card& c,std::uint16_t pc) {
+// The resumable CD/ADPCM routines, one table for all of them: card PCs are
+// unique in bank 0, and the routines share their SCSI, ADPCM and $228E stub
+// helpers. Register arguments (_al=$F8 ... _dh=$FF):
+//   cd_read ($EC1E): sector _cl:_ch:_dl plus the cd_base base, by type _dh:
+//     0 _ax bytes to CPU memory at _bx; 2-6 _al sectors to bank _bl mapped at
+//     MPR _dh; $FE _ax bytes / $FF _al sectors to VRAM at _bx. A = 0 or the
+//     drive's error status.
+//   ad_trans ($F3AC): _al sectors from _cl:_ch:_dl into ADPCM RAM at _bx
+//     (_dh nonzero continues at the current address); A = 4 while ADPCM is busy.
+//   ad_read ($F420): _ax bytes of ADPCM RAM at _cx to _bx; _dh 0 CPU memory,
+//     $FF VRAM, 1-6 bank _bl mapped at MPR _dh; other _dh returns A = $22.
+//   cd_base ($EBA8): the base sectors at $2274 (_cl bit 1 clear) and $2277
+//     (_cl bit 0 clear). _bh 0: LBA _al:_ah:_bl; _bh bit 6: BCD MSF in
+//     _al:_ah:_bl, converted in card bank 1; other _bh: the start of track _al
+//     from the drive's TOC, then converted the same way.
+//   cd_play ($EE29): CD-DA from _al:_ah:_bl to _cl:_ch:_dl, each in the mode
+//     its bits 6-7 select (_bh for the start, _dh for the end): $00 LBA, $40
+//     MSF, $80 track. A start of $C0 keeps the current position (returning at
+//     once when _bh bit 0 is set); an end of $C0 is derived from the position
+//     the card recorded at $226C. _dh bits 0-2 are the play mode.
+//   ad_cplay ($F638): streams _al:_ah:_bl sectors from _cl:_ch:_dl (plus the
+//     base) at rate _dh: the first 32 through ad_trans, then playback starts and
+//     the card's interrupt handler continues the stream.
+// Every wait on the drive ($1800-$1803) or ADPCM ($180B/$180C) runs with
+// interrupts enabled.
+Card::Next card_step(Card& c,std::uint16_t pc) {
+    // $C000-$DFFF is card bank 1, which cd_base maps at MPR6 before calling it.
+    if(pc>=0xC000 && pc<0xE000 && c.s.mpr[6]!=1)throw Fault("card bank 1 code reached without card bank 1 at MPR6");
     switch(pc) {
+    case 0xCBA9: c.lda_abs(0x2256); return 0xCBAC;
+    case 0xCBAC: return c.jsr(0xCBAC,0xE619);
+    case 0xCBAF: c.sta_abs(0x2256); return 0xCBB2;
+    case 0xCBB2: c.lda_abs(0x2257); return 0xCBB5;
+    case 0xCBB5: return c.jsr(0xCBB5,0xE619);
+    case 0xCBB8: c.sta_abs(0x2257); return 0xCBBB;
+    case 0xCBBB: c.lda_abs(0x2258); return 0xCBBE;
+    case 0xCBBE: return c.jsr(0xCBBE,0xE619);
+    case 0xCBC1: c.sta_abs(0x2258); return 0xCBC4;
+    case 0xCBC4: c.stz_zp(0xF8); return 0xCBC6;
+    case 0xCBC6: c.stz_zp(0xF9); return 0xCBC8;
+    case 0xCBC8: c.stz_zp(0xFA); return 0xCBCA;
+    case 0xCBCA: c.lda_abs(0x2256); return 0xCBCD;
+    case 0xCBCD: return c.bsr(0xCBCD,0xCC29);
+    case 0xCBCF: return c.bsr(0xCBCF,0xCC0C);
+    case 0xCBD1: return c.bsr(0xCBD1,0xCC13);
+    case 0xCBD3: return c.bsr(0xCBD3,0xCC13);
+    case 0xCBD5: return c.bsr(0xCBD5,0xCC13);
+    case 0xCBD7: return c.bsr(0xCBD7,0xCC13);
+    case 0xCBD9: c.lda_abs(0x2257); return 0xCBDC;
+    case 0xCBDC: return c.bsr(0xCBDC,0xCC29);
+    case 0xCBDE: return c.bsr(0xCBDE,0xCC15);
+    case 0xCBE0: c.lda_zp(0xF8); return 0xCBE2;
+    case 0xCBE2: c.sta_zp(0xEC); return 0xCBE4;
+    case 0xCBE4: c.lda_zp(0xF9); return 0xCBE6;
+    case 0xCBE6: c.sta_zp(0xED); return 0xCBE8;
+    case 0xCBE8: c.lda_zp(0xFA); return 0xCBEA;
+    case 0xCBEA: c.sta_zp(0xEE); return 0xCBEC;
+    case 0xCBEC: return c.bsr(0xCBEC,0xCC13);
+    case 0xCBEE: return c.bsr(0xCBEE,0xCC0C);
+    case 0xCBF0: return c.bsr(0xCBF0,0xCC13);
+    case 0xCBF2: return c.bsr(0xCBF2,0xCC0C);
+    case 0xCBF4: return c.bsr(0xCBF4,0xCC0C);
+    case 0xCBF6: return c.bsr(0xCBF6,0xCC13);
+    case 0xCBF8: c.lda_abs(0x2258); return 0xCBFB;
+    case 0xCBFB: c.sec(); return 0xCBFC;
+    case 0xCBFC: c.sbc_imm(0x96); return 0xCBFE;
+    case 0xCBFE: c.sta_zp(0xEE); return 0xCC00;
+    case 0xCC00: c.cla(); return 0xCC01;
+    case 0xCC01: c.sbc_imm(0x00); return 0xCC03;
+    case 0xCC03: c.sta_zp(0xED); return 0xCC05;
+    case 0xCC05: c.cla(); return 0xCC06;
+    case 0xCC06: c.sbc_imm(0x00); return 0xCC08;
+    case 0xCC08: c.sta_zp(0xEC); return 0xCC0A;
+    case 0xCC0A: return c.bra(0xCC15);
+    case 0xCC0C: c.asl_zp(0xEE); return 0xCC0E;
+    case 0xCC0E: c.rol_zp(0xED); return 0xCC10;
+    case 0xCC10: c.rol_zp(0xEC); return 0xCC12;
+    case 0xCC12: return c.rts();
+    case 0xCC13: return c.bsr(0xCC13,0xCC0C);
+    case 0xCC15: c.lda_zp(0xFA); return 0xCC17;
+    case 0xCC17: c.clc(); return 0xCC18;
+    case 0xCC18: c.adc_zp(0xEE); return 0xCC1A;
+    case 0xCC1A: c.sta_zp(0xFA); return 0xCC1C;
+    case 0xCC1C: c.lda_zp(0xF9); return 0xCC1E;
+    case 0xCC1E: c.adc_zp(0xED); return 0xCC20;
+    case 0xCC20: c.sta_zp(0xF9); return 0xCC22;
+    case 0xCC22: c.lda_zp(0xF8); return 0xCC24;
+    case 0xCC24: c.adc_zp(0xEC); return 0xCC26;
+    case 0xCC26: c.sta_zp(0xF8); return 0xCC28;
+    case 0xCC28: return c.rts();
+    case 0xCC29: c.sta_zp(0xEE); return 0xCC2B;
+    case 0xCC2B: c.stz_zp(0xED); return 0xCC2D;
+    case 0xCC2D: c.stz_zp(0xEC); return 0xCC2F;
+    case 0xCC2F: return c.rts();
+    case 0xE006: return c.jmp(0xEBA8);
+    case 0xE009: return c.jmp(0xEC1E);
+    case 0xE012: return c.jmp(0xEE29);
+    case 0xE033: return c.jmp(0xF3AC);
     case 0xE036: return c.jmp(0xF420);
+    case 0xE03F: return c.jmp(0xF638);
+    case 0xE224: c.cmp_imm(0x06); return 0xE226;
+    case 0xE226: return c.beq(0xE27C,0xE228);
+    case 0xE228: c.cmp_imm(0x02); return 0xE22A;
+    case 0xE22A: return c.bne(0xE27C,0xE22C);
+    case 0xE22C: c.ldy_imm(0x09); return 0xE22E;
+    case 0xE22E: c.lda_aby(0x224C); return 0xE231;
+    case 0xE231: c.sta_aby(0x2291); return 0xE234;
+    case 0xE234: c.dey(); return 0xE235;
+    case 0xE235: return c.bpl(0xE22E,0xE237);
+    case 0xE237: return c.jsr(0xE237,0xF06C);
+    case 0xE23A: c.lda_abs(0x227C); return 0xE23D;
+    case 0xE23D: return c.beq(0xE27C,0xE23F);
+    case 0xE23F: c.cmp_imm(0x04); return 0xE241;
+    case 0xE241: return c.bne(0xE248,0xE243);
+    case 0xE243: c.sta_abs(0x2247); return 0xE246;
+    case 0xE246: return c.bra(0xE27C);
+    case 0xE248: c.cmp_imm(0x0B); return 0xE24A;
+    case 0xE24A: return c.beq(0xE27E,0xE24C);
+    case 0xE24C: c.cmp_imm(0x0D); return 0xE24E;
+    case 0xE24E: return c.beq(0xE27E,0xE250);
+    case 0xE250: c.cmp_imm(0x11); return 0xE252;
+    case 0xE252: return c.beq(0xE27C,0xE254);
+    case 0xE254: c.cmp_imm(0x15); return 0xE256;
+    case 0xE256: return c.beq(0xE27C,0xE258);
+    case 0xE258: c.cmp_imm(0x16); return 0xE25A;
+    case 0xE25A: return c.beq(0xE27C,0xE25C);
+    case 0xE25C: c.cmp_imm(0x1C); return 0xE25E;
+    case 0xE25E: return c.beq(0xE27E,0xE260);
+    case 0xE260: c.cmp_imm(0x1D); return 0xE262;
+    case 0xE262: return c.beq(0xE27E,0xE264);
+    case 0xE264: c.cmp_imm(0x20); return 0xE266;
+    case 0xE266: return c.beq(0xE27E,0xE268);
+    case 0xE268: c.cmp_imm(0x21); return 0xE26A;
+    case 0xE26A: return c.beq(0xE27E,0xE26C);
+    case 0xE26C: c.cmp_imm(0x22); return 0xE26E;
+    case 0xE26E: return c.beq(0xE27E,0xE270);
+    case 0xE270: c.cmp_imm(0x25); return 0xE272;
+    case 0xE272: return c.beq(0xE27E,0xE274);
+    case 0xE274: c.cmp_imm(0x2A); return 0xE276;
+    case 0xE276: return c.beq(0xE27E,0xE278);
+    case 0xE278: c.cmp_imm(0x2C); return 0xE27A;
+    case 0xE27A: return c.beq(0xE27E,0xE27C);
+    case 0xE27C: c.clc(); return 0xE27D;
+    case 0xE27D: return c.rts();
+    case 0xE27E: c.sec(); return 0xE27F;
+    case 0xE27F: return c.rts();
+    case 0xE619: c.phx(); return 0xE61A;
+    case 0xE61A: c.tax(); return 0xE61B;
+    case 0xE61B: c.and_imm(0xF0); return 0xE61D;
+    case 0xE61D: c.cmp_imm(0xA0); return 0xE61F;
+    case 0xE61F: return c.bcs(0xE637,0xE621);
+    case 0xE621: c.lsr_a(); return 0xE622;
+    case 0xE622: c.sta_zp(0xEC); return 0xE624;
+    case 0xE624: c.lsr_a(); return 0xE625;
+    case 0xE625: c.lsr_a(); return 0xE626;
+    case 0xE626: c.clc(); return 0xE627;
+    case 0xE627: c.adc_zp(0xEC); return 0xE629;
+    case 0xE629: c.sta_zp(0xEC); return 0xE62B;
+    case 0xE62B: c.txa(); return 0xE62C;
+    case 0xE62C: c.and_imm(0x0F); return 0xE62E;
+    case 0xE62E: c.cmp_imm(0x0A); return 0xE630;
+    case 0xE630: return c.bcs(0xE637,0xE632);
+    case 0xE632: c.clc(); return 0xE633;
+    case 0xE633: c.adc_zp(0xEC); return 0xE635;
+    case 0xE635: c.tax(); return 0xE636;
+    case 0xE636: c.clc(); return 0xE637;
+    case 0xE637: c.txa(); return 0xE638;
+    case 0xE638: c.plx(); return 0xE639;
+    case 0xE639: return c.rts();
+    case 0xE8FC: c.lda_imm(0x02); return 0xE8FE;
+    case 0xE8FE: c.tsb_abs(0x1804); return 0xE901;
+    case 0xE901: c.ldy_imm(0x0A); return 0xE903;
+    case 0xE903: c.ldx_imm(0x3B); return 0xE905;
+    case 0xE905: c.dex(); return 0xE906;
+    case 0xE906: return c.bne(0xE905,0xE908);
+    case 0xE908: c.dey(); return 0xE909;
+    case 0xE909: return c.bne(0xE903,0xE90B);
+    case 0xE90B: c.lda_abs(0x1804); return 0xE90E;
+    case 0xE90E: c.and_imm(0xFD); return 0xE910;
+    case 0xE910: c.sta_abs(0x1804); return 0xE913;
+    case 0xE913: c.ldx_imm(0x77); return 0xE915;
+    case 0xE915: c.dex(); return 0xE916;
+    case 0xE916: return c.bne(0xE915,0xE918);
+    case 0xE918: return c.rts();
+    case 0xE919: c.lda_abs(0x22A4); return 0xE91C;
+    case 0xE91C: return c.bne(0xE919,0xE91E);
+    case 0xE91E: c.stz_abs(0x229B); return 0xE921;
+    case 0xE921: c.lda_imm(0x81); return 0xE923;
+    case 0xE923: c.sta_abs(0x1801); return 0xE926;
+    case 0xE926: c.tst_abs(0x80,0x1800); return 0xE92A;
+    case 0xE92A: return c.beq(0xE95D,0xE92C);
+    case 0xE92C: c.lda_imm(0x60); return 0xE92E;
+    case 0xE92E: c.trb_abs(0x1802); return 0xE931;
+    case 0xE931: c.sta_abs(0x1800); return 0xE934;
+    case 0xE934: c.ldx_imm(0x95); return 0xE936;
+    case 0xE936: c.lda_imm(0xED); return 0xE938;
+    case 0xE938: c.dea(); return 0xE939;
+    case 0xE939: return c.bne(0xE938,0xE93B);
+    case 0xE93B: c.nop(); return 0xE93C;
+    case 0xE93C: c.nop(); return 0xE93D;
+    case 0xE93D: c.nop(); return 0xE93E;
+    case 0xE93E: c.dex(); return 0xE93F;
+    case 0xE93F: return c.bne(0xE936,0xE941);
+    case 0xE941: c.lda_imm(0xFF); return 0xE943;
+    case 0xE943: c.sta_abs(0x1801); return 0xE946;
+    case 0xE946: c.tst_abs(0x40,0x1800); return 0xE94A;
+    case 0xE94A: return c.beq(0xE921,0xE94C);
+    case 0xE94C: return c.jsr(0xE94C,0xEA40);
+    case 0xE94F: c.tst_abs(0x40,0x1800); return 0xE953;
+    case 0xE953: return c.bne(0xE94C,0xE955);
+    case 0xE955: c.tst_abs(0x80,0x1800); return 0xE959;
+    case 0xE959: return c.bne(0xE94F,0xE95B);
+    case 0xE95B: return c.bra(0xE921);
+    case 0xE95D: c.sta_abs(0x1800); return 0xE960;
+    case 0xE960: c.clx(); return 0xE961;
+    case 0xE961: c.lda_abs(0x1800); return 0xE964;
+    case 0xE964: c.and_imm(0x40); return 0xE966;
+    case 0xE966: return c.bne(0xE973,0xE968);
+    case 0xE968: c.lda_imm(0x5A); return 0xE96A;
+    case 0xE96A: c.dea(); return 0xE96B;
+    case 0xE96B: return c.bne(0xE96A,0xE96D);
+    case 0xE96D: c.nop(); return 0xE96E;
+    case 0xE96E: c.dex(); return 0xE96F;
+    case 0xE96F: return c.bne(0xE961,0xE971);
+    case 0xE971: return c.bra(0xE921);
+    case 0xE973: c.stz_abs(0x227A); return 0xE976;
+    case 0xE976: c.clx(); return 0xE977;
+    case 0xE977: c.lda_abs(0x1800); return 0xE97A;
+    case 0xE97A: c.and_imm(0xF8); return 0xE97C;
+    case 0xE97C: c.sta_abs(0x227A); return 0xE97F;
+    case 0xE97F: c.cmp_imm(0xD0); return 0xE981;
+    case 0xE981: return c.beq(0xE993,0xE983);
+    case 0xE983: c.and_imm(0xB8); return 0xE985;
+    case 0xE985: c.cmp_imm(0x98); return 0xE987;
+    case 0xE987: return c.beq(0xE9A3,0xE989);
+    case 0xE989: c.cmp_imm(0x88); return 0xE98B;
+    case 0xE98B: return c.beq(0xE9A3,0xE98D);
+    case 0xE98D: c.cmp_imm(0x80); return 0xE98F;
+    case 0xE98F: return c.beq(0xE9A3,0xE991);
+    case 0xE991: return c.bra(0xE977);
+    case 0xE993: c.lda_abx(0x224C); return 0xE996;
+    case 0xE996: c.inx(); return 0xE997;
+    case 0xE997: c.sta_abs(0x1801); return 0xE99A;
+    case 0xE99A: c.nop(); return 0xE99B;
+    case 0xE99B: c.nop(); return 0xE99C;
+    case 0xE99C: c.nop(); return 0xE99D;
+    case 0xE99D: c.nop(); return 0xE99E;
+    case 0xE99E: return c.jsr(0xE99E,0xEA40);
+    case 0xE9A1: return c.bra(0xE977);
+    case 0xE9A3: c.lda_abs(0x22A4); return 0xE9A6;
+    case 0xE9A6: c.ora_abs(0x2248); return 0xE9A9;
+    case 0xE9A9: return c.bne(0xE9DD,0xE9AB);
+    case 0xE9AB: c.lda_abs(0x224C); return 0xE9AE;
+    case 0xE9AE: c.cmp_imm(0xD9); return 0xE9B0;
+    case 0xE9B0: return c.bne(0xE9BD,0xE9B2);
+    case 0xE9B2: c.lda_abs(0x224D); return 0xE9B5;
+    case 0xE9B5: c.cmp_imm(0x01); return 0xE9B7;
+    case 0xE9B7: return c.beq(0xE9DD,0xE9B9);
+    case 0xE9B9: c.cmp_imm(0x02); return 0xE9BB;
+    case 0xE9BB: return c.beq(0xE9DD,0xE9BD);
+    case 0xE9BD: c.ldx_abs(0x2241); return 0xE9C0;
+    case 0xE9C0: c.lda_abs(0x1800); return 0xE9C3;
+    case 0xE9C3: c.and_imm(0xF8); return 0xE9C5;
+    case 0xE9C5: c.sta_abs(0x227A); return 0xE9C8;
+    case 0xE9C8: c.bit_imm(0x40); return 0xE9CA;
+    case 0xE9CA: return c.bne(0xE9DD,0xE9CC);
+    case 0xE9CC: c.txa(); return 0xE9CD;
+    case 0xE9CD: c.sec(); return 0xE9CE;
+    case 0xE9CE: c.sbc_abs(0x2241); return 0xE9D1;
+    case 0xE9D1: c.eor_imm(0xFF); return 0xE9D3;
+    case 0xE9D3: c.ina(); return 0xE9D4;
+    case 0xE9D4: c.cmp_imm(0xFE); return 0xE9D6;
+    case 0xE9D6: return c.bcc(0xE9C0,0xE9D8);
+    case 0xE9D8: c.lda_imm(0x01); return 0xE9DA;
+    case 0xE9DA: c.sta_abs(0x229B); return 0xE9DD;
+    case 0xE9DD: return c.rts();
+    case 0xE9DE: c.lda_abs(0x229B); return 0xE9E1;
+    case 0xE9E1: return c.beq(0xE9EC,0xE9E3);
+    case 0xE9E3: c.stz_abs(0x229B); return 0xE9E6;
+    case 0xE9E6: return c.jsr(0xE9E6,0xE8FC);
+    case 0xE9E9: c.lda_imm(0x06); return 0xE9EB;
+    case 0xE9EB: return c.rts();
+    case 0xE9EC: return c.jsr(0xE9EC,0xE9F5);
+    case 0xE9EF: return c.bne(0xE9F4,0xE9F1);
+    case 0xE9F1: c.stz_abs(0x227C); return 0xE9F4;
+    case 0xE9F4: return c.rts();
+    case 0xE9F5: c.stz_abs(0x227B); return 0xE9F8;
+    case 0xE9F8: c.lda_abs(0x1800); return 0xE9FB;
+    case 0xE9FB: c.and_imm(0xF8); return 0xE9FD;
+    case 0xE9FD: c.sta_abs(0x227A); return 0xEA00;
+    case 0xEA00: c.cmp_imm(0xD8); return 0xEA02;
+    case 0xEA02: return c.bne(0xE9F8,0xEA04);
+    case 0xEA04: c.lda_abs(0x1801); return 0xEA07;
+    case 0xEA07: c.sta_abs(0x227B); return 0xEA0A;
+    case 0xEA0A: return c.bsr(0xEA0A,0xEA4E);
+    case 0xEA0C: c.tst_abs(0x40,0x1800); return 0xEA10;
+    case 0xEA10: return c.bne(0xEA0C,0xEA12);
+    case 0xEA12: return c.bsr(0xEA12,0xEA48);
+    case 0xEA14: c.lda_abs(0x1800); return 0xEA17;
+    case 0xEA17: c.and_imm(0xF8); return 0xEA19;
+    case 0xEA19: c.sta_abs(0x227A); return 0xEA1C;
+    case 0xEA1C: c.cmp_imm(0xF8); return 0xEA1E;
+    case 0xEA1E: return c.beq(0xEA26,0xEA20);
+    case 0xEA20: c.cmp_imm(0xD8); return 0xEA22;
+    case 0xEA22: return c.bne(0xEA14,0xEA24);
+    case 0xEA24: return c.bra(0xE9F8);
+    case 0xEA26: c.lda_abs(0x1801); return 0xEA29;
+    case 0xEA29: c.sta_abs(0x227A); return 0xEA2C;
+    case 0xEA2C: return c.bsr(0xEA2C,0xEA4E);
+    case 0xEA2E: c.tst_abs(0x40,0x1800); return 0xEA32;
+    case 0xEA32: return c.bne(0xEA2E,0xEA34);
+    case 0xEA34: return c.bsr(0xEA34,0xEA48);
+    case 0xEA36: c.tst_abs(0x80,0x1800); return 0xEA3A;
+    case 0xEA3A: return c.bne(0xEA36,0xEA3C);
+    case 0xEA3C: c.lda_abs(0x227B); return 0xEA3F;
+    case 0xEA3F: return c.rts();
+    case 0xEA40: return c.bsr(0xEA40,0xEA4E);
+    case 0xEA42: c.tst_abs(0x40,0x1800); return 0xEA46;
+    case 0xEA46: return c.bne(0xEA42,0xEA48);
+    case 0xEA48: c.lda_imm(0x80); return 0xEA4A;
+    case 0xEA4A: c.trb_abs(0x1802); return 0xEA4D;
+    case 0xEA4D: return c.rts();
+    case 0xEA4E: c.lda_imm(0x80); return 0xEA50;
+    case 0xEA50: c.tsb_abs(0x1802); return 0xEA53;
+    case 0xEA53: return c.rts();
+    case 0xEA54: c.lda_abs(0x1800); return 0xEA57;
+    case 0xEA57: c.and_imm(0xF8); return 0xEA59;
+    case 0xEA59: c.sta_abs(0x227A); return 0xEA5C;
+    case 0xEA5C: c.cmp_imm(0xC8); return 0xEA5E;
+    case 0xEA5E: return c.beq(0xEA66,0xEA60);
+    case 0xEA60: c.cmp_imm(0xD8); return 0xEA62;
+    case 0xEA62: return c.beq(0xEA80,0xEA64);
+    case 0xEA64: return c.bra(0xEA54);
+    case 0xEA66: c.lda_abs(0x1801); return 0xEA69;
+    case 0xEA69: c.sta_zpi(0xFA); return 0xEA6B;
+    case 0xEA6B: return c.bsr(0xEA6B,0xEA40);
+    case 0xEA6D: c.inc_zp(0xFA); return 0xEA6F;
+    case 0xEA6F: return c.bne(0xEA73,0xEA71);
+    case 0xEA71: c.inc_zp(0xFB); return 0xEA73;
+    case 0xEA73: c.lda_zp(0xF8); return 0xEA75;
+    case 0xEA75: return c.bne(0xEA79,0xEA77);
+    case 0xEA77: c.dec_zp(0xF9); return 0xEA79;
+    case 0xEA79: c.dea(); return 0xEA7A;
+    case 0xEA7A: c.sta_zp(0xF8); return 0xEA7C;
+    case 0xEA7C: c.ora_zp(0xF9); return 0xEA7E;
+    case 0xEA7E: return c.bne(0xEA54,0xEA80);
+    case 0xEA80: c.lda_abs(0x1800); return 0xEA83;
+    case 0xEA83: c.and_imm(0xF8); return 0xEA85;
+    case 0xEA85: c.sta_abs(0x227A); return 0xEA88;
+    case 0xEA88: c.and_imm(0xB8); return 0xEA8A;
+    case 0xEA8A: c.cmp_imm(0x88); return 0xEA8C;
+    case 0xEA8C: return c.bne(0xEA91,0xEA8E);
+    case 0xEA8E: return c.jmp(0xEB77);
+    case 0xEA91: return c.rts();
+    case 0xEA92: c.lda_abs(0x1800); return 0xEA95;
+    case 0xEA95: c.and_imm(0xF8); return 0xEA97;
+    case 0xEA97: c.sta_abs(0x227A); return 0xEA9A;
+    case 0xEA9A: c.cmp_imm(0xC8); return 0xEA9C;
+    case 0xEA9C: return c.beq(0xEAA4,0xEA9E);
+    case 0xEA9E: c.cmp_imm(0xD8); return 0xEAA0;
+    case 0xEAA0: return c.beq(0xEAD6,0xEAA2);
+    case 0xEAA2: return c.bra(0xEA92);
+    case 0xEAA4: c.lda_zp(0xF8); return 0xEAA6;
+    case 0xEAA6: c.ora_zp(0xF9); return 0xEAA8;
+    case 0xEAA8: return c.beq(0xEACE,0xEAAA);
+    case 0xEAAA: c.ldx_imm(0x03); return 0xEAAC;
+    case 0xEAAC: c.dex(); return 0xEAAD;
+    case 0xEAAD: return c.bne(0xEAAC,0xEAAF);
+    case 0xEAAF: c.cly(); return 0xEAB0;
+    case 0xEAB0: c.ldx_imm(0x08); return 0xEAB2;
+    case 0xEAB2: c.lda_abs(0x1808); return 0xEAB5;
+    case 0xEAB5: c.sta_idy(0xFA); return 0xEAB7;
+    case 0xEAB7: c.lda_zp(0xF8); return 0xEAB9;
+    case 0xEAB9: return c.bne(0xEABD,0xEABB);
+    case 0xEABB: c.dec_zp(0xF9); return 0xEABD;
+    case 0xEABD: c.dea(); return 0xEABE;
+    case 0xEABE: c.sta_zp(0xF8); return 0xEAC0;
+    case 0xEAC0: c.ora_zp(0xF9); return 0xEAC2;
+    case 0xEAC2: return c.beq(0xEACE,0xEAC4);
+    case 0xEAC4: c.iny(); return 0xEAC5;
+    case 0xEAC5: return c.bne(0xEAB2,0xEAC7);
+    case 0xEAC7: c.inc_zp(0xFB); return 0xEAC9;
+    case 0xEAC9: c.dex(); return 0xEACA;
+    case 0xEACA: return c.bne(0xEAB2,0xEACC);
+    case 0xEACC: return c.bra(0xEA92);
+    case 0xEACE: c.lda_abs(0x1800); return 0xEAD1;
+    case 0xEAD1: c.and_imm(0xF8); return 0xEAD3;
+    case 0xEAD3: c.sta_abs(0x227A); return 0xEAD6;
+    case 0xEAD6: return c.rts();
+    case 0xEAD7: c.lda_abs(0x1800); return 0xEADA;
+    case 0xEADA: c.and_imm(0xF8); return 0xEADC;
+    case 0xEADC: c.sta_abs(0x227A); return 0xEADF;
+    case 0xEADF: c.cmp_imm(0xC8); return 0xEAE1;
+    case 0xEAE1: return c.beq(0xEAE9,0xEAE3);
+    case 0xEAE3: c.cmp_imm(0xD8); return 0xEAE5;
+    case 0xEAE5: return c.beq(0xEB1E,0xEAE7);
+    case 0xEAE7: return c.bra(0xEAD7);
+    case 0xEAE9: c.ldx_imm(0x03); return 0xEAEB;
+    case 0xEAEB: c.dex(); return 0xEAEC;
+    case 0xEAEC: return c.bne(0xEAEB,0xEAEE);
+    case 0xEAEE: c.cly(); return 0xEAEF;
+    case 0xEAEF: c.ldx_imm(0x04); return 0xEAF1;
+    case 0xEAF1: c.lda_abs(0x1808); return 0xEAF4;
+    case 0xEAF4: c.sta_abs(0x0002); return 0xEAF7;
+    case 0xEAF7: c.nop(); return 0xEAF8;
+    case 0xEAF8: c.nop(); return 0xEAF9;
+    case 0xEAF9: c.nop(); return 0xEAFA;
+    case 0xEAFA: c.nop(); return 0xEAFB;
+    case 0xEAFB: c.nop(); return 0xEAFC;
+    case 0xEAFC: c.nop(); return 0xEAFD;
+    case 0xEAFD: c.nop(); return 0xEAFE;
+    case 0xEAFE: c.nop(); return 0xEAFF;
+    case 0xEAFF: c.lda_abs(0x1808); return 0xEB02;
+    case 0xEB02: c.sta_abs(0x0003); return 0xEB05;
+    case 0xEB05: c.lda_zp(0xF8); return 0xEB07;
+    case 0xEB07: c.sec(); return 0xEB08;
+    case 0xEB08: c.sbc_imm(0x02); return 0xEB0A;
+    case 0xEB0A: c.sta_zp(0xF8); return 0xEB0C;
+    case 0xEB0C: c.lda_zp(0xF9); return 0xEB0E;
+    case 0xEB0E: c.sbc_imm(0x00); return 0xEB10;
+    case 0xEB10: c.sta_zp(0xF9); return 0xEB12;
+    case 0xEB12: c.ora_zp(0xF8); return 0xEB14;
+    case 0xEB14: return c.beq(0xEB1E,0xEB16);
+    case 0xEB16: c.dey(); return 0xEB17;
+    case 0xEB17: return c.bne(0xEAF1,0xEB19);
+    case 0xEB19: c.dex(); return 0xEB1A;
+    case 0xEB1A: return c.bne(0xEAF1,0xEB1C);
+    case 0xEB1C: return c.bra(0xEAD7);
+    case 0xEB1E: c.lda_abs(0x1800); return 0xEB21;
+    case 0xEB21: c.and_imm(0xF8); return 0xEB23;
+    case 0xEB23: c.sta_abs(0x227A); return 0xEB26;
+    case 0xEB26: c.and_imm(0xB8); return 0xEB28;
+    case 0xEB28: c.cmp_imm(0x88); return 0xEB2A;
+    case 0xEB2A: return c.bne(0xEB2E,0xEB2C);
+    case 0xEB2C: return c.bra(0xEB77);
+    case 0xEB2E: return c.rts();
+    case 0xEB2F: c.lda_imm(0x02); return 0xEB31;
+    case 0xEB31: c.sta_zp(0xFA); return 0xEB33;
+    case 0xEB33: c.lda_imm(0x00); return 0xEB35;
+    case 0xEB35: c.sta_zp(0xFB); return 0xEB37;
+    case 0xEB37: c.lda_abs(0x1800); return 0xEB3A;
+    case 0xEB3A: c.and_imm(0xF8); return 0xEB3C;
+    case 0xEB3C: c.sta_abs(0x227A); return 0xEB3F;
+    case 0xEB3F: c.cmp_imm(0xC8); return 0xEB41;
+    case 0xEB41: return c.beq(0xEB49,0xEB43);
+    case 0xEB43: c.cmp_imm(0xD8); return 0xEB45;
+    case 0xEB45: return c.beq(0xEB76,0xEB47);
+    case 0xEB47: return c.bra(0xEB37);
+    case 0xEB49: c.lda_abs(0x1801); return 0xEB4C;
+    case 0xEB4C: c.sta_zpi(0xFA); return 0xEB4E;
+    case 0xEB4E: return c.jsr(0xEB4E,0xEA40);
+    case 0xEB51: c.lda_zp(0xFA); return 0xEB53;
+    case 0xEB53: c.eor_imm(0x01); return 0xEB55;
+    case 0xEB55: c.sta_zp(0xFA); return 0xEB57;
+    case 0xEB57: c.lda_zp(0xF8); return 0xEB59;
+    case 0xEB59: c.sec(); return 0xEB5A;
+    case 0xEB5A: c.sbc_imm(0x01); return 0xEB5C;
+    case 0xEB5C: c.sta_zp(0xF8); return 0xEB5E;
+    case 0xEB5E: c.lda_zp(0xF9); return 0xEB60;
+    case 0xEB60: c.sbc_imm(0x00); return 0xEB62;
+    case 0xEB62: c.sta_zp(0xF9); return 0xEB64;
+    case 0xEB64: c.ora_zp(0xF8); return 0xEB66;
+    case 0xEB66: return c.bne(0xEB37,0xEB68);
+    case 0xEB68: c.lda_abs(0x1800); return 0xEB6B;
+    case 0xEB6B: c.and_imm(0xF8); return 0xEB6D;
+    case 0xEB6D: c.sta_abs(0x227A); return 0xEB70;
+    case 0xEB70: c.and_imm(0xB8); return 0xEB72;
+    case 0xEB72: c.cmp_imm(0x88); return 0xEB74;
+    case 0xEB74: return c.beq(0xEB77,0xEB76);
+    case 0xEB76: return c.rts();
+    case 0xEB77: c.lda_abs(0x1800); return 0xEB7A;
+    case 0xEB7A: c.and_imm(0xF8); return 0xEB7C;
+    case 0xEB7C: c.sta_abs(0x227A); return 0xEB7F;
+    case 0xEB7F: c.cmp_imm(0xC8); return 0xEB81;
+    case 0xEB81: return c.beq(0xEB89,0xEB83);
+    case 0xEB83: c.cmp_imm(0xD8); return 0xEB85;
+    case 0xEB85: return c.beq(0xEBA4,0xEB87);
+    case 0xEB87: return c.bra(0xEB77);
+    case 0xEB89: c.ldx_imm(0x05); return 0xEB8B;
+    case 0xEB8B: c.dex(); return 0xEB8C;
+    case 0xEB8C: return c.bne(0xEB8B,0xEB8E);
+    case 0xEB8E: c.cly(); return 0xEB8F;
+    case 0xEB8F: c.ldx_imm(0x08); return 0xEB91;
+    case 0xEB91: c.lda_abs(0x1808); return 0xEB94;
+    case 0xEB94: c.nop(); return 0xEB95;
+    case 0xEB95: c.nop(); return 0xEB96;
+    case 0xEB96: c.nop(); return 0xEB97;
+    case 0xEB97: c.nop(); return 0xEB98;
+    case 0xEB98: c.nop(); return 0xEB99;
+    case 0xEB99: c.nop(); return 0xEB9A;
+    case 0xEB9A: c.nop(); return 0xEB9B;
+    case 0xEB9B: c.nop(); return 0xEB9C;
+    case 0xEB9C: c.iny(); return 0xEB9D;
+    case 0xEB9D: return c.bne(0xEB91,0xEB9F);
+    case 0xEB9F: c.dex(); return 0xEBA0;
+    case 0xEBA0: return c.bne(0xEB91,0xEBA2);
+    case 0xEBA2: return c.bra(0xEB77);
+    case 0xEBA4: c.lda_abs(0x227A); return 0xEBA7;
+    case 0xEBA7: return c.rts();
+    case 0xEBA8: c.lda_zp(0xFB); return 0xEBAA;
+    case 0xEBAA: return c.beq(0xEBE0,0xEBAC);
+    case 0xEBAC: return c.bbs(6,0xFB,0xEBC4,0xEBAF);
+    case 0xEBAF: c.lda_zp(0xF8); return 0xEBB1;
+    case 0xEBB1: c.sta_zp(0xF9); return 0xEBB3;
+    case 0xEBB3: c.lda_imm(0x02); return 0xEBB5;
+    case 0xEBB5: c.sta_zp(0xF8); return 0xEBB7;
+    case 0xEBB7: c.lda_imm(0x56); return 0xEBB9;
+    case 0xEBB9: c.sta_zp(0xFA); return 0xEBBB;
+    case 0xEBBB: c.lda_imm(0x22); return 0xEBBD;
+    case 0xEBBD: c.sta_zp(0xFB); return 0xEBBF;
+    case 0xEBBF: return c.jsr(0xEBBF,0xF00A);
+    case 0xEBC2: return c.bra(0xEBD3);
+    case 0xEBC4: c.lda_zp(0xF8); return 0xEBC6;
+    case 0xEBC6: c.sta_abs(0x2256); return 0xEBC9;
+    case 0xEBC9: c.lda_zp(0xF9); return 0xEBCB;
+    case 0xEBCB: c.sta_abs(0x2257); return 0xEBCE;
+    case 0xEBCE: c.lda_zp(0xFA); return 0xEBD0;
+    case 0xEBD0: c.sta_abs(0x2258); return 0xEBD3;
+    case 0xEBD3: c.tma_mask(0x40); return 0xEBD5;
+    case 0xEBD5: c.pha(); return 0xEBD6;
+    case 0xEBD6: c.lda_imm(0x01); return 0xEBD8;
+    case 0xEBD8: c.tam_mask(0x40); return 0xEBDA;
+    case 0xEBDA: return c.jsr(0xEBDA,0xCBA9);
+    case 0xEBDD: c.pla(); return 0xEBDE;
+    case 0xEBDE: c.tam_mask(0x40); return 0xEBE0;
+    case 0xEBE0: return c.bbs(1,0xFC,0xEBF2,0xEBE3);
+    case 0xEBE3: c.lda_zp(0xF8); return 0xEBE5;
+    case 0xEBE5: c.sta_abs(0x2274); return 0xEBE8;
+    case 0xEBE8: c.lda_zp(0xF9); return 0xEBEA;
+    case 0xEBEA: c.sta_abs(0x2275); return 0xEBED;
+    case 0xEBED: c.lda_zp(0xFA); return 0xEBEF;
+    case 0xEBEF: c.sta_abs(0x2276); return 0xEBF2;
+    case 0xEBF2: return c.bbs(0,0xFC,0xEC04,0xEBF5);
+    case 0xEBF5: c.lda_zp(0xF8); return 0xEBF7;
+    case 0xEBF7: c.sta_abs(0x2277); return 0xEBFA;
+    case 0xEBFA: c.lda_zp(0xF9); return 0xEBFC;
+    case 0xEBFC: c.sta_abs(0x2278); return 0xEBFF;
+    case 0xEBFF: c.lda_zp(0xFA); return 0xEC01;
+    case 0xEC01: c.sta_abs(0x2279); return 0xEC04;
+    case 0xEC04: return c.rts();
+    case 0xEC1E: c.stz_abs(0x2273); return 0xEC21;
+    case 0xEC21: return c.jsr(0xEC21,0xF322);
+    case 0xEC24: return c.jsr(0xEC24,0xF107);
+    case 0xEC27: c.lda_imm(0x08); return 0xEC29;
+    case 0xEC29: c.sta_abs(0x224C); return 0xEC2C;
+    case 0xEC2C: return c.jsr(0xEC2C,0xF11D);
+    case 0xEC2F: c.ldx_imm(0x04); return 0xEC31;
+    case 0xEC31: c.ldy_imm(0x01); return 0xEC33;
+    case 0xEC33: return c.jsr(0xEC33,0xF340);
+    case 0xEC36: c.lda_zp(0xFF); return 0xEC38;
+    case 0xEC38: c.cmp_imm(0x02); return 0xEC3A;
+    case 0xEC3A: return c.bcc(0xEC4A,0xEC3C);
+    case 0xEC3C: c.cmp_imm(0xFF); return 0xEC3E;
+    case 0xEC3E: return c.beq(0xEC92,0xEC40);
+    case 0xEC40: c.cmp_imm(0xFE); return 0xEC42;
+    case 0xEC42: return c.bne(0xEC47,0xEC44);
+    case 0xEC44: return c.jmp(0xECD4);
+    case 0xEC47: return c.jmp(0xED1C);
+    case 0xEC4A: c.lda_zp(0xFF); return 0xEC4C;
+    case 0xEC4C: return c.beq(0xEC5C,0xEC4E);
+    case 0xEC4E: c.lda_zp(0xF8); return 0xEC50;
+    case 0xEC50: c.sta_abs(0x2280); return 0xEC53;
+    case 0xEC53: c.asl_a(); return 0xEC54;
+    case 0xEC54: c.asl_a(); return 0xEC55;
+    case 0xEC55: c.asl_a(); return 0xEC56;
+    case 0xEC56: c.sta_zp(0xF9); return 0xEC58;
+    case 0xEC58: c.stz_zp(0xF8); return 0xEC5A;
+    case 0xEC5A: return c.bra(0xEC5F);
+    case 0xEC5C: return c.jsr(0xEC5C,0xEDB8);
+    case 0xEC5F: c.lda_abs(0x2280); return 0xEC62;
+    case 0xEC62: return c.beq(0xEC8F,0xEC64);
+    case 0xEC64: c.sta_abs(0x2250); return 0xEC67;
+    case 0xEC67: return c.jsr(0xEC67,0xE919);
+    case 0xEC6A: c.cmp_imm(0xC8); return 0xEC6C;
+    case 0xEC6C: return c.bne(0xEC78,0xEC6E);
+    case 0xEC6E: return c.jsr(0xEC6E,0xEA92);
+    case 0xEC71: c.cmp_imm(0xC8); return 0xEC73;
+    case 0xEC73: return c.bne(0xEC78,0xEC75);
+    case 0xEC75: return c.jsr(0xEC75,0xEB77);
+    case 0xEC78: return c.jsr(0xEC78,0xE9DE);
+    case 0xEC7B: c.cmp_imm(0x00); return 0xEC7D;
+    case 0xEC7D: return c.beq(0xEC85,0xEC7F);
+    case 0xEC7F: return c.jsr(0xEC7F,0xE224);
+    case 0xEC82: return c.bcc(0xEC8C,0xEC84);
+    case 0xEC84: return c.rts();
+    case 0xEC85: c.lda_zp(0xF8); return 0xEC87;
+    case 0xEC87: c.ora_zp(0xF9); return 0xEC89;
+    case 0xEC89: return c.bne(0xEC8C,0xEC8B);
+    case 0xEC8B: return c.rts();
+    case 0xEC8C: return c.jmp(0xED0A);
+    case 0xEC8F: c.lda_imm(0x22); return 0xEC91;
+    case 0xEC91: return c.rts();
+    case 0xEC92: c.lda_zp(0xF8); return 0xEC94;
+    case 0xEC94: return c.beq(0xEC8F,0xEC96);
+    case 0xEC96: c.sta_abs(0x2250); return 0xEC99;
+    case 0xEC99: return c.jsr(0xEC99,0xE919);
+    case 0xEC9C: c.cmp_imm(0xC8); return 0xEC9E;
+    case 0xEC9E: return c.bne(0xECC0,0xECA0);
+    case 0xECA0: c.lda_zp(0xF8); return 0xECA2;
+    case 0xECA2: c.asl_a(); return 0xECA3;
+    case 0xECA3: c.asl_a(); return 0xECA4;
+    case 0xECA4: c.asl_a(); return 0xECA5;
+    case 0xECA5: c.sta_zp(0xF9); return 0xECA7;
+    case 0xECA7: c.stz_zp(0xF8); return 0xECA9;
+    case 0xECA9: c.lda_imm(0x00); return 0xECAB;
+    case 0xECAB: c.sta_zp(0xF7); return 0xECAD;
+    case 0xECAD: c.sta_abs(0x0000); return 0xECB0;
+    case 0xECB0: return c.jsr(0xECB0,0xF350);
+    case 0xECB3: c.lda_imm(0x02); return 0xECB5;
+    case 0xECB5: c.sta_zp(0xF7); return 0xECB7;
+    case 0xECB7: c.sta_abs(0x0000); return 0xECBA;
+    case 0xECBA: return c.jsr(0xECBA,0xEAD7);
+    case 0xECBD: c.stz_abs(0x2272); return 0xECC0;
+    case 0xECC0: return c.jsr(0xECC0,0xE9DE);
+    case 0xECC3: c.cmp_imm(0x00); return 0xECC5;
+    case 0xECC5: return c.beq(0xECCD,0xECC7);
+    case 0xECC7: return c.jsr(0xECC7,0xE224);
+    case 0xECCA: return c.bcc(0xED0A,0xECCC);
+    case 0xECCC: return c.rts();
+    case 0xECCD: c.lda_zp(0xF8); return 0xECCF;
+    case 0xECCF: c.ora_zp(0xF9); return 0xECD1;
+    case 0xECD1: return c.bne(0xED0A,0xECD3);
+    case 0xECD3: return c.rts();
+    case 0xECD4: return c.jsr(0xECD4,0xEDB8);
+    case 0xECD7: c.lda_abs(0x2280); return 0xECDA;
+    case 0xECDA: return c.beq(0xEC8F,0xECDC);
+    case 0xECDC: c.sta_abs(0x2250); return 0xECDF;
+    case 0xECDF: return c.jsr(0xECDF,0xE919);
+    case 0xECE2: c.cmp_imm(0xC8); return 0xECE4;
+    case 0xECE4: return c.bne(0xECFD,0xECE6);
+    case 0xECE6: c.lda_imm(0x00); return 0xECE8;
+    case 0xECE8: c.sta_zp(0xF7); return 0xECEA;
+    case 0xECEA: c.sta_abs(0x0000); return 0xECED;
+    case 0xECED: return c.jsr(0xECED,0xF350);
+    case 0xECF0: c.lda_imm(0x02); return 0xECF2;
+    case 0xECF2: c.sta_zp(0xF7); return 0xECF4;
+    case 0xECF4: c.sta_abs(0x0000); return 0xECF7;
+    case 0xECF7: return c.jsr(0xECF7,0xEB2F);
+    case 0xECFA: c.stz_abs(0x2272); return 0xECFD;
+    case 0xECFD: return c.jsr(0xECFD,0xE9DE);
+    case 0xED00: c.cmp_imm(0x00); return 0xED02;
+    case 0xED02: return c.beq(0xECCD,0xED04);
+    case 0xED04: return c.jsr(0xED04,0xE224);
+    case 0xED07: return c.bcc(0xED0A,0xED09);
+    case 0xED09: return c.rts();
+    case 0xED0A: return c.jsr(0xED0A,0xF331);
+    case 0xED0D: c.lda_abs(0x227C); return 0xED10;
+    case 0xED10: c.cmp_imm(0x10); return 0xED12;
+    case 0xED12: return c.bcc(0xED19,0xED14);
+    case 0xED14: c.lda_imm(0x01); return 0xED16;
+    case 0xED16: c.sta_abs(0x2273); return 0xED19;
+    case 0xED19: return c.jmp(0xEC24);
+    case 0xED1C: c.ldx_zp(0xF8); return 0xED1E;
+    case 0xED1E: return c.beq(0xED24,0xED20);
+    case 0xED20: c.cmp_imm(0x07); return 0xED22;
+    case 0xED22: return c.bmi(0xED27,0xED24);
+    case 0xED24: c.lda_imm(0x22); return 0xED26;
+    case 0xED26: return c.rts();
+    case 0xED27: c.tax(); return 0xED28;
+    case 0xED28: c.lda_imm(0x01); return 0xED2A;
+    case 0xED2A: c.asl_a(); return 0xED2B;
+    case 0xED2B: c.dex(); return 0xED2C;
+    case 0xED2C: return c.bne(0xED2A,0xED2E);
+    case 0xED2E: c.sta_abs(0x228F); return 0xED31;
+    case 0xED31: c.lda_imm(0x43); return 0xED33;
+    case 0xED33: c.sta_abs(0x228E); return 0xED36;
+    case 0xED36: c.lda_imm(0x60); return 0xED38;
+    case 0xED38: c.sta_abs(0x2290); return 0xED3B;
+    case 0xED3B: return c.jsr(0xED3B,0x228E);
+    case 0xED3E: c.sta_abs(0x2268); return 0xED41;
+    case 0xED41: c.lda_zp(0xFA); return 0xED43;
+    case 0xED43: c.sta_zp(0xFE); return 0xED45;
+    case 0xED45: c.lda_zp(0xF8); return 0xED47;
+    case 0xED47: c.sta_abs(0x2250); return 0xED4A;
+    case 0xED4A: c.lsr_a(); return 0xED4B;
+    case 0xED4B: c.lsr_a(); return 0xED4C;
+    case 0xED4C: c.sta_abs(0x2280); return 0xED4F;
+    case 0xED4F: c.lda_zp(0xF8); return 0xED51;
+    case 0xED51: c.and_imm(0x03); return 0xED53;
+    case 0xED53: c.sta_abs(0x2281); return 0xED56;
+    case 0xED56: return c.jsr(0xED56,0xE919);
+    case 0xED59: c.ora_imm(0x40); return 0xED5B;
+    case 0xED5B: c.cmp_imm(0xC8); return 0xED5D;
+    case 0xED5D: return c.bne(0xED9B,0xED5F);
+    case 0xED5F: c.lda_abs(0x2280); return 0xED62;
+    case 0xED62: return c.beq(0xED6A,0xED64);
+    case 0xED64: c.lda_imm(0x20); return 0xED66;
+    case 0xED66: c.sta_zp(0xF9); return 0xED68;
+    case 0xED68: return c.bra(0xED74);
+    case 0xED6A: c.lda_abs(0x2281); return 0xED6D;
+    case 0xED6D: return c.beq(0xED9B,0xED6F);
+    case 0xED6F: c.asl_a(); return 0xED70;
+    case 0xED70: c.asl_a(); return 0xED71;
+    case 0xED71: c.asl_a(); return 0xED72;
+    case 0xED72: c.sta_zp(0xF9); return 0xED74;
+    case 0xED74: c.stz_zp(0xF8); return 0xED76;
+    case 0xED76: c.lda_zp(0xFF); return 0xED78;
+    case 0xED78: c.asl_a(); return 0xED79;
+    case 0xED79: c.asl_a(); return 0xED7A;
+    case 0xED7A: c.asl_a(); return 0xED7B;
+    case 0xED7B: c.asl_a(); return 0xED7C;
+    case 0xED7C: c.asl_a(); return 0xED7D;
+    case 0xED7D: c.sta_zp(0xFB); return 0xED7F;
+    case 0xED7F: c.stz_zp(0xFA); return 0xED81;
+    case 0xED81: c.lda_imm(0x53); return 0xED83;
+    case 0xED83: c.sta_abs(0x228E); return 0xED86;
+    case 0xED86: c.lda_zp(0xFE); return 0xED88;
+    case 0xED88: return c.jsr(0xED88,0x228E);
+    case 0xED8B: return c.jsr(0xED8B,0xEA92);
+    case 0xED8E: c.ora_imm(0x40); return 0xED90;
+    case 0xED90: c.cmp_imm(0xC8); return 0xED92;
+    case 0xED92: return c.bne(0xED9B,0xED94);
+    case 0xED94: c.inc_zp(0xFE); return 0xED96;
+    case 0xED96: c.dec_abs(0x2280); return 0xED99;
+    case 0xED99: return c.bpl(0xED5F,0xED9B);
+    case 0xED9B: return c.jsr(0xED9B,0xE9DE);
+    case 0xED9E: c.cmp_imm(0x00); return 0xEDA0;
+    case 0xEDA0: return c.beq(0xEDAA,0xEDA2);
+    case 0xEDA2: return c.jsr(0xEDA2,0xE224);
+    case 0xEDA5: return c.bcs(0xEDAA,0xEDA7);
+    case 0xEDA7: return c.jmp(0xED0A);
+    case 0xEDAA: c.pha(); return 0xEDAB;
+    case 0xEDAB: c.lda_imm(0x53); return 0xEDAD;
+    case 0xEDAD: c.sta_abs(0x228E); return 0xEDB0;
+    case 0xEDB0: c.lda_abs(0x2268); return 0xEDB3;
+    case 0xEDB3: return c.jsr(0xEDB3,0x228E);
+    case 0xEDB6: c.pla(); return 0xEDB7;
+    case 0xEDB7: return c.rts();
+    case 0xEDB8: c.lda_imm(0x01); return 0xEDBA;
+    case 0xEDBA: c.sta_abs(0x2281); return 0xEDBD;
+    case 0xEDBD: c.lda_zp(0xF9); return 0xEDBF;
+    case 0xEDBF: c.lsr_a(); return 0xEDC0;
+    case 0xEDC0: return c.bcc(0xEDC5,0xEDC2);
+    case 0xEDC2: c.stz_abs(0x2281); return 0xEDC5;
+    case 0xEDC5: c.lsr_a(); return 0xEDC6;
+    case 0xEDC6: return c.bcc(0xEDCB,0xEDC8);
+    case 0xEDC8: c.stz_abs(0x2281); return 0xEDCB;
+    case 0xEDCB: c.lsr_a(); return 0xEDCC;
+    case 0xEDCC: return c.bcc(0xEDD1,0xEDCE);
+    case 0xEDCE: c.stz_abs(0x2281); return 0xEDD1;
+    case 0xEDD1: c.sta_abs(0x2280); return 0xEDD4;
+    case 0xEDD4: c.lda_zp(0xF8); return 0xEDD6;
+    case 0xEDD6: return c.beq(0xEDDB,0xEDD8);
+    case 0xEDD8: c.stz_abs(0x2281); return 0xEDDB;
+    case 0xEDDB: c.lda_abs(0x2281); return 0xEDDE;
+    case 0xEDDE: return c.bne(0xEDE3,0xEDE0);
+    case 0xEDE0: c.inc_abs(0x2280); return 0xEDE3;
+    case 0xEDE3: return c.rts();
+    case 0xEE29: return c.jsr(0xEE29,0xF322);
+    case 0xEE2C: return c.jsr(0xEE2C,0xF107);
+    case 0xEE2F: c.lda_zp(0xFB); return 0xEE31;
+    case 0xEE31: c.and_imm(0xC0); return 0xEE33;
+    case 0xEE33: c.cmp_imm(0xC0); return 0xEE35;
+    case 0xEE35: return c.beq(0xEE6E,0xEE37);
+    case 0xEE37: c.cmp_imm(0x80); return 0xEE39;
+    case 0xEE39: return c.bne(0xEE3F,0xEE3B);
+    case 0xEE3B: c.stz_zp(0xF9); return 0xEE3D;
+    case 0xEE3D: c.stz_zp(0xFA); return 0xEE3F;
+    case 0xEE3F: c.sta_abs(0x2255); return 0xEE42;
+    case 0xEE42: c.lda_imm(0xD8); return 0xEE44;
+    case 0xEE44: c.sta_abs(0x224C); return 0xEE47;
+    case 0xEE47: c.lda_zp(0xFB); return 0xEE49;
+    case 0xEE49: return c.bne(0xEE53,0xEE4B);
+    case 0xEE4B: c.clx(); return 0xEE4C;
+    case 0xEE4C: c.ldy_imm(0x03); return 0xEE4E;
+    case 0xEE4E: return c.jsr(0xEE4E,0xF340);
+    case 0xEE51: return c.bra(0xEE59);
+    case 0xEE53: c.clx(); return 0xEE54;
+    case 0xEE54: c.ldy_imm(0x02); return 0xEE56;
+    case 0xEE56: return c.jsr(0xEE56,0xF340);
+    case 0xEE59: return c.jsr(0xEE59,0xE919);
+    case 0xEE5C: return c.jsr(0xEE5C,0xE9DE);
+    case 0xEE5F: c.cmp_imm(0x00); return 0xEE61;
+    case 0xEE61: return c.beq(0xEE6E,0xEE63);
+    case 0xEE63: return c.jsr(0xEE63,0xE224);
+    case 0xEE66: return c.bcc(0xEE69,0xEE68);
+    case 0xEE68: return c.rts();
+    case 0xEE69: return c.jsr(0xEE69,0xF331);
+    case 0xEE6C: return c.bra(0xEE2C);
+    case 0xEE6E: c.lda_zp(0xFB); return 0xEE70;
+    case 0xEE70: c.and_imm(0x01); return 0xEE72;
+    case 0xEE72: return c.beq(0xEE76,0xEE74);
+    case 0xEE74: c.cla(); return 0xEE75;
+    case 0xEE75: return c.rts();
+    case 0xEE76: return c.jsr(0xEE76,0xF107);
+    case 0xEE79: c.lda_imm(0xD9); return 0xEE7B;
+    case 0xEE7B: c.sta_abs(0x224C); return 0xEE7E;
+    case 0xEE7E: c.lda_zp(0xFF); return 0xEE80;
+    case 0xEE80: c.and_imm(0x07); return 0xEE82;
+    case 0xEE82: c.sta_abs(0x224D); return 0xEE85;
+    case 0xEE85: c.lda_zp(0xFF); return 0xEE87;
+    case 0xEE87: c.and_imm(0xC0); return 0xEE89;
+    case 0xEE89: c.sta_abs(0x2255); return 0xEE8C;
+    case 0xEE8C: return c.bne(0xEE97,0xEE8E);
+    case 0xEE8E: c.ldx_imm(0x04); return 0xEE90;
+    case 0xEE90: c.ldy_imm(0x03); return 0xEE92;
+    case 0xEE92: return c.jsr(0xEE92,0xF340);
+    case 0xEE95: return c.bra(0xEED7);
+    case 0xEE97: c.cmp_imm(0xC0); return 0xEE99;
+    case 0xEE99: return c.beq(0xEEAC,0xEE9B);
+    case 0xEE9B: c.cmp_imm(0x80); return 0xEE9D;
+    case 0xEE9D: return c.bne(0xEEA3,0xEE9F);
+    case 0xEE9F: c.stz_zp(0xFD); return 0xEEA1;
+    case 0xEEA1: c.stz_zp(0xFE); return 0xEEA3;
+    case 0xEEA3: c.ldx_imm(0x04); return 0xEEA5;
+    case 0xEEA5: c.ldy_imm(0x02); return 0xEEA7;
+    case 0xEEA7: return c.jsr(0xEEA7,0xF340);
+    case 0xEEAA: return c.bra(0xEED7);
+    case 0xEEAC: c.lda_abs(0x226C); return 0xEEAF;
+    case 0xEEAF: c.sta_abs(0x226F); return 0xEEB2;
+    case 0xEEB2: c.lda_abs(0x226D); return 0xEEB5;
+    case 0xEEB5: c.sta_abs(0x2270); return 0xEEB8;
+    case 0xEEB8: c.lda_abs(0x226E); return 0xEEBB;
+    case 0xEEBB: c.sta_abs(0x2271); return 0xEEBE;
+    case 0xEEBE: return c.bsr(0xEEBE,0xEF1B);
+    case 0xEEC0: c.lda_abs(0x226F); return 0xEEC3;
+    case 0xEEC3: c.sta_abs(0x224E); return 0xEEC6;
+    case 0xEEC6: c.lda_abs(0x2270); return 0xEEC9;
+    case 0xEEC9: c.sta_abs(0x224F); return 0xEECC;
+    case 0xEECC: c.lda_abs(0x2271); return 0xEECF;
+    case 0xEECF: c.sta_abs(0x2250); return 0xEED2;
+    case 0xEED2: c.lda_imm(0x40); return 0xEED4;
+    case 0xEED4: c.sta_abs(0x2255); return 0xEED7;
+    case 0xEED7: return c.jsr(0xEED7,0xE919);
+    case 0xEEDA: c.cmp_imm(0xD8); return 0xEEDC;
+    case 0xEEDC: return c.beq(0xEEFE,0xEEDE);
+    case 0xEEDE: c.lda_abs(0x224D); return 0xEEE1;
+    case 0xEEE1: c.cmp_imm(0x04); return 0xEEE3;
+    case 0xEEE3: return c.bne(0xEEE8,0xEEE5);
+    case 0xEEE5: c.lda_abs(0x229C); return 0xEEE8;
+    case 0xEEE8: c.sta_abs(0x229C); return 0xEEEB;
+    case 0xEEEB: c.cmp_imm(0x01); return 0xEEED;
+    case 0xEEED: return c.beq(0xEE74,0xEEEF);
+    case 0xEEEF: c.cmp_imm(0x02); return 0xEEF1;
+    case 0xEEF1: return c.bne(0xEEFE,0xEEF3);
+    case 0xEEF3: c.stz_abs(0x22A4); return 0xEEF6;
+    case 0xEEF6: c.lda_imm(0x20); return 0xEEF8;
+    case 0xEEF8: c.tsb_abs(0x1802); return 0xEEFB;
+    case 0xEEFB: return c.jmp(0xEE74);
+    case 0xEEFE: c.lda_abs(0x224D); return 0xEF01;
+    case 0xEF01: c.cmp_imm(0x04); return 0xEF03;
+    case 0xEF03: return c.bne(0xEF08,0xEF05);
+    case 0xEF05: c.sta_abs(0x229C); return 0xEF08;
+    case 0xEF08: return c.jsr(0xEF08,0xE9DE);
+    case 0xEF0B: c.cmp_imm(0x00); return 0xEF0D;
+    case 0xEF0D: return c.beq(0xEF1A,0xEF0F);
+    case 0xEF0F: return c.jsr(0xEF0F,0xE224);
+    case 0xEF12: return c.bcs(0xEF1A,0xEF14);
+    case 0xEF14: return c.jsr(0xEF14,0xF331);
+    case 0xEF17: return c.jmp(0xEE6E);
+    case 0xEF1A: return c.rts();
+    case 0xEF1B: c.pha(); return 0xEF1C;
+    case 0xEF1C: c.sed(); return 0xEF1D;
+    case 0xEF1D: c.lda_abs(0x2271); return 0xEF20;
+    case 0xEF20: c.sec(); return 0xEF21;
+    case 0xEF21: c.sbc_imm(0x01); return 0xEF23;
+    case 0xEF23: c.sta_abs(0x2271); return 0xEF26;
+    case 0xEF26: c.cmp_imm(0x75); return 0xEF28;
+    case 0xEF28: return c.bcc(0xEF4A,0xEF2A);
+    case 0xEF2A: c.lda_imm(0x74); return 0xEF2C;
+    case 0xEF2C: c.sta_abs(0x2271); return 0xEF2F;
+    case 0xEF2F: c.lda_abs(0x2270); return 0xEF32;
+    case 0xEF32: c.sec(); return 0xEF33;
+    case 0xEF33: c.sbc_imm(0x01); return 0xEF35;
+    case 0xEF35: c.sta_abs(0x2270); return 0xEF38;
+    case 0xEF38: c.cmp_imm(0x60); return 0xEF3A;
+    case 0xEF3A: return c.bcc(0xEF4A,0xEF3C);
+    case 0xEF3C: c.lda_imm(0x59); return 0xEF3E;
+    case 0xEF3E: c.sta_abs(0x2270); return 0xEF41;
+    case 0xEF41: c.lda_abs(0x226F); return 0xEF44;
+    case 0xEF44: c.sec(); return 0xEF45;
+    case 0xEF45: c.sbc_imm(0x01); return 0xEF47;
+    case 0xEF47: c.sta_abs(0x226F); return 0xEF4A;
+    case 0xEF4A: c.cld(); return 0xEF4B;
+    case 0xEF4B: c.pla(); return 0xEF4C;
+    case 0xEF4C: return c.rts();
+    case 0xF00A: return c.jsr(0xF00A,0xF322);
+    case 0xF00D: return c.jsr(0xF00D,0xF107);
+    case 0xF010: c.lda_imm(0xDE); return 0xF012;
+    case 0xF012: c.sta_abs(0x224C); return 0xF015;
+    case 0xF015: c.lda_zp(0xF8); return 0xF017;
+    case 0xF017: c.sta_abs(0x224D); return 0xF01A;
+    case 0xF01A: c.lda_zp(0xF9); return 0xF01C;
+    case 0xF01C: c.sta_abs(0x224E); return 0xF01F;
+    case 0xF01F: return c.jsr(0xF01F,0xE919);
+    case 0xF022: c.cmp_imm(0xC8); return 0xF024;
+    case 0xF024: return c.bne(0xF02F,0xF026);
+    case 0xF026: c.lda_imm(0x04); return 0xF028;
+    case 0xF028: c.sta_zp(0xF8); return 0xF02A;
+    case 0xF02A: c.stz_zp(0xF9); return 0xF02C;
+    case 0xF02C: return c.jsr(0xF02C,0xEA54);
+    case 0xF02F: return c.jsr(0xF02F,0xE9DE);
+    case 0xF032: c.pha(); return 0xF033;
+    case 0xF033: return c.jsr(0xF033,0xF331);
+    case 0xF036: c.pla(); return 0xF037;
+    case 0xF037: c.cmp_imm(0x00); return 0xF039;
+    case 0xF039: return c.beq(0xF045,0xF03B);
+    case 0xF03B: return c.jsr(0xF03B,0xE224);
+    case 0xF03E: return c.bcs(0xF045,0xF040);
+    case 0xF040: return c.jsr(0xF040,0xF331);
+    case 0xF043: return c.bra(0xF00D);
+    case 0xF045: return c.rts();
+    case 0xF06C: return c.jsr(0xF06C,0xF112);
+    case 0xF06F: return c.jsr(0xF06F,0xF107);
+    case 0xF072: c.lda_imm(0x03); return 0xF074;
+    case 0xF074: c.sta_abs(0x224C); return 0xF077;
+    case 0xF077: c.lda_imm(0x0A); return 0xF079;
+    case 0xF079: c.sta_abs(0x2250); return 0xF07C;
+    case 0xF07C: return c.jsr(0xF07C,0xE919);
+    case 0xF07F: c.cmp_imm(0xC8); return 0xF081;
+    case 0xF081: return c.bne(0xF094,0xF083);
+    case 0xF083: c.lda_imm(0x56); return 0xF085;
+    case 0xF085: c.sta_zp(0xFA); return 0xF087;
+    case 0xF087: c.lda_imm(0x22); return 0xF089;
+    case 0xF089: c.sta_zp(0xFB); return 0xF08B;
+    case 0xF08B: c.lda_imm(0x0A); return 0xF08D;
+    case 0xF08D: c.sta_zp(0xF8); return 0xF08F;
+    case 0xF08F: c.stz_zp(0xF9); return 0xF091;
+    case 0xF091: return c.jsr(0xF091,0xEA54);
+    case 0xF094: return c.jsr(0xF094,0xE9DE);
+    case 0xF097: c.pha(); return 0xF098;
+    case 0xF098: c.cmp_imm(0x00); return 0xF09A;
+    case 0xF09A: return c.bne(0xF0A8,0xF09C);
+    case 0xF09C: c.lda_abs(0x2258); return 0xF09F;
+    case 0xF09F: c.sta_abs(0x227D); return 0xF0A2;
+    case 0xF0A2: c.lda_abs(0x225F); return 0xF0A5;
+    case 0xF0A5: c.sta_abs(0x227C); return 0xF0A8;
+    case 0xF0A8: c.pla(); return 0xF0A9;
+    case 0xF0A9: return c.rts();
+    case 0xF107: c.phx(); return 0xF108;
+    case 0xF108: c.ldx_imm(0x09); return 0xF10A;
+    case 0xF10A: c.stz_abx(0x224C); return 0xF10D;
+    case 0xF10D: c.dex(); return 0xF10E;
+    case 0xF10E: return c.bne(0xF10A,0xF110);
+    case 0xF110: c.plx(); return 0xF111;
+    case 0xF111: return c.rts();
+    case 0xF112: c.phx(); return 0xF113;
+    case 0xF113: c.ldx_imm(0x09); return 0xF115;
+    case 0xF115: c.stz_abx(0x2256); return 0xF118;
+    case 0xF118: c.dex(); return 0xF119;
+    case 0xF119: return c.bpl(0xF115,0xF11B);
+    case 0xF11B: c.plx(); return 0xF11C;
+    case 0xF11C: return c.rts();
+    case 0xF11D: c.lda_abs(0x2273); return 0xF120;
+    case 0xF120: c.asl_a(); return 0xF121;
+    case 0xF121: c.clc(); return 0xF122;
+    case 0xF122: c.adc_abs(0x2273); return 0xF125;
+    case 0xF125: c.tay(); return 0xF126;
+    case 0xF126: c.lda_zp(0xFE); return 0xF128;
+    case 0xF128: c.clc(); return 0xF129;
+    case 0xF129: c.adc_aby(0x2276); return 0xF12C;
+    case 0xF12C: c.sta_zp(0xFE); return 0xF12E;
+    case 0xF12E: c.lda_zp(0xFD); return 0xF130;
+    case 0xF130: c.adc_aby(0x2275); return 0xF133;
+    case 0xF133: c.sta_zp(0xFD); return 0xF135;
+    case 0xF135: c.lda_zp(0xFC); return 0xF137;
+    case 0xF137: c.adc_aby(0x2274); return 0xF13A;
+    case 0xF13A: c.sta_zp(0xFC); return 0xF13C;
+    case 0xF13C: return c.rts();
+    case 0xF322: c.phx(); return 0xF323;
+    case 0xF323: c.pha(); return 0xF324;
+    case 0xF324: c.ldx_imm(0x07); return 0xF326;
+    case 0xF326: c.lda_zpx(0xF8); return 0xF328;
+    case 0xF328: c.sta_abx(0x2260); return 0xF32B;
+    case 0xF32B: c.dex(); return 0xF32C;
+    case 0xF32C: return c.bpl(0xF326,0xF32E);
+    case 0xF32E: c.pla(); return 0xF32F;
+    case 0xF32F: c.plx(); return 0xF330;
+    case 0xF330: return c.rts();
+    case 0xF331: c.phx(); return 0xF332;
+    case 0xF332: c.pha(); return 0xF333;
+    case 0xF333: c.ldx_imm(0x07); return 0xF335;
+    case 0xF335: c.lda_abx(0x2260); return 0xF338;
+    case 0xF338: c.sta_zpx(0xF8); return 0xF33A;
+    case 0xF33A: c.dex(); return 0xF33B;
+    case 0xF33B: return c.bpl(0xF335,0xF33D);
+    case 0xF33D: c.pla(); return 0xF33E;
+    case 0xF33E: c.plx(); return 0xF33F;
+    case 0xF33F: return c.rts();
+    case 0xF340: c.lda_zpx(0xF8); return 0xF342;
+    case 0xF342: c.sta_aby(0x224C); return 0xF345;
+    case 0xF345: c.lda_zpx(0xF9); return 0xF347;
+    case 0xF347: c.sta_aby(0x224D); return 0xF34A;
+    case 0xF34A: c.lda_zpx(0xFA); return 0xF34C;
+    case 0xF34C: c.sta_aby(0x224E); return 0xF34F;
+    case 0xF34F: return c.rts();
     case 0xF350: c.lda_imm(0x01); return 0xF352;
     case 0xF352: c.sta_abs(0x2272); return 0xF355;
     case 0xF355: c.lda_zp(0xFA); return 0xF357;
@@ -946,6 +1986,57 @@ Card::Next ad_read_step(Card& c,std::uint16_t pc) {
     case 0xF35A: c.lda_zp(0xFB); return 0xF35C;
     case 0xF35C: c.sta_abs(0x0003); return 0xF35F;
     case 0xF35F: return c.rts();
+    case 0xF398: c.lda_imm(0x80); return 0xF39A;
+    case 0xF39A: c.sta_abs(0x180D); return 0xF39D;
+    case 0xF39D: c.stz_abs(0x180D); return 0xF3A0;
+    case 0xF3A0: c.stz_abs(0x180B); return 0xF3A3;
+    case 0xF3A3: c.lda_imm(0x6F); return 0xF3A5;
+    case 0xF3A5: c.trb_abs(0x1802); return 0xF3A8;
+    case 0xF3A8: c.stz_abs(0x180E); return 0xF3AB;
+    case 0xF3AB: return c.rts();
+    case 0xF3AC: c.tst_abs(0x03,0x180B); return 0xF3B0;
+    case 0xF3B0: return c.beq(0xF3B6,0xF3B2);
+    case 0xF3B2: c.lda_imm(0x04); return 0xF3B4;
+    case 0xF3B4: return c.bra(0xF416);
+    case 0xF3B6: c.stz_abs(0x2273); return 0xF3B9;
+    case 0xF3B9: return c.jsr(0xF3B9,0xF322);
+    case 0xF3BC: c.lda_zp(0xFF); return 0xF3BE;
+    case 0xF3BE: return c.bne(0xF3CA,0xF3C0);
+    case 0xF3C0: c.ldx_zp(0xFA); return 0xF3C2;
+    case 0xF3C2: c.ldy_zp(0xFB); return 0xF3C4;
+    case 0xF3C4: return c.jsr(0xF3C4,0xF742);
+    case 0xF3C7: return c.jsr(0xF3C7,0xF729);
+    case 0xF3CA: return c.jsr(0xF3CA,0xF107);
+    case 0xF3CD: c.lda_imm(0x08); return 0xF3CF;
+    case 0xF3CF: c.sta_abs(0x224C); return 0xF3D2;
+    case 0xF3D2: return c.jsr(0xF3D2,0xF11D);
+    case 0xF3D5: c.ldx_imm(0x04); return 0xF3D7;
+    case 0xF3D7: c.ldy_imm(0x01); return 0xF3D9;
+    case 0xF3D9: return c.jsr(0xF3D9,0xF340);
+    case 0xF3DC: c.lda_zp(0xF8); return 0xF3DE;
+    case 0xF3DE: c.sta_abs(0x2250); return 0xF3E1;
+    case 0xF3E1: return c.jsr(0xF3E1,0xE919);
+    case 0xF3E4: c.lda_imm(0x02); return 0xF3E6;
+    case 0xF3E6: c.sta_abs(0x180B); return 0xF3E9;
+    case 0xF3E9: c.tst_abs(0x04,0x180C); return 0xF3ED;
+    case 0xF3ED: return c.bne(0xF3E9,0xF3EF);
+    case 0xF3EF: c.lda_abs(0x1803); return 0xF3F2;
+    case 0xF3F2: c.and_imm(0x20); return 0xF3F4;
+    case 0xF3F4: return c.beq(0xF3E9,0xF3F6);
+    case 0xF3F6: c.stz_abs(0x180B); return 0xF3F9;
+    case 0xF3F9: return c.jsr(0xF3F9,0xE9DE);
+    case 0xF3FC: c.cmp_imm(0x00); return 0xF3FE;
+    case 0xF3FE: return c.beq(0xF416,0xF400);
+    case 0xF400: return c.jsr(0xF400,0xE224);
+    case 0xF403: return c.bcs(0xF416,0xF405);
+    case 0xF405: return c.jsr(0xF405,0xF331);
+    case 0xF408: c.lda_abs(0x227C); return 0xF40B;
+    case 0xF40B: c.cmp_imm(0x10); return 0xF40D;
+    case 0xF40D: return c.bcc(0xF3BC,0xF40F);
+    case 0xF40F: c.lda_imm(0x01); return 0xF411;
+    case 0xF411: c.sta_abs(0x2273); return 0xF414;
+    case 0xF414: return c.bra(0xF3BC);
+    case 0xF416: return c.rts();
     case 0xF417: c.lda_abs(0x180C); return 0xF41A;
     case 0xF41A: return c.bmi(0xF417,0xF41C);
     case 0xF41C: c.lda_abs(0x180A); return 0xF41F;
@@ -1054,6 +2145,73 @@ Card::Next ad_read_step(Card& c,std::uint16_t pc) {
     case 0xF4EC: return c.jsr(0xF4EC,0x228E);
     case 0xF4EF: c.cla(); return 0xF4F0;
     case 0xF4F0: return c.rts();
+    case 0xF638: return c.jsr(0xF638,0xF6F4);
+    case 0xF63B: return c.bne(0xF6A4,0xF63D);
+    case 0xF63D: c.lda_zp(0xF8); return 0xF63F;
+    case 0xF63F: c.sta_abs(0x229E); return 0xF642;
+    case 0xF642: c.lda_zp(0xF9); return 0xF644;
+    case 0xF644: c.sta_abs(0x229F); return 0xF647;
+    case 0xF647: c.lda_zp(0xFA); return 0xF649;
+    case 0xF649: c.sta_abs(0x22A0); return 0xF64C;
+    case 0xF64C: c.lda_zp(0xFE); return 0xF64E;
+    case 0xF64E: c.clc(); return 0xF64F;
+    case 0xF64F: c.adc_abs(0x2276); return 0xF652;
+    case 0xF652: c.sta_abs(0x22A3); return 0xF655;
+    case 0xF655: c.lda_zp(0xFD); return 0xF657;
+    case 0xF657: c.adc_abs(0x2275); return 0xF65A;
+    case 0xF65A: c.sta_abs(0x22A2); return 0xF65D;
+    case 0xF65D: c.lda_zp(0xFC); return 0xF65F;
+    case 0xF65F: c.adc_abs(0x2274); return 0xF662;
+    case 0xF662: c.sta_abs(0x22A1); return 0xF665;
+    case 0xF665: return c.jsr(0xF665,0xF398);
+    case 0xF668: c.lda_zp(0xFF); return 0xF66A;
+    case 0xF66A: c.cmp_imm(0x10); return 0xF66C;
+    case 0xF66C: return c.bcs(0xF6A4,0xF66E);
+    case 0xF66E: c.sta_abs(0x180E); return 0xF671;
+    case 0xF671: c.lda_imm(0x20); return 0xF673;
+    case 0xF673: c.sta_zp(0xF8); return 0xF675;
+    case 0xF675: c.lda_imm(0x00); return 0xF677;
+    case 0xF677: c.sta_zp(0xFF); return 0xF679;
+    case 0xF679: c.stz_zp(0xFA); return 0xF67B;
+    case 0xF67B: c.stz_zp(0xFB); return 0xF67D;
+    case 0xF67D: return c.jsr(0xF67D,0xF3AC);
+    case 0xF680: c.cmp_imm(0x00); return 0xF682;
+    case 0xF682: return c.bne(0xF6A4,0xF684);
+    case 0xF684: c.lda_imm(0x20); return 0xF686;
+    case 0xF686: c.sta_abs(0x229D); return 0xF689;
+    case 0xF689: return c.bsr(0xF689,0xF6A5);
+    case 0xF68B: c.lda_imm(0xFF); return 0xF68D;
+    case 0xF68D: c.sta_abs(0x1808); return 0xF690;
+    case 0xF690: c.sta_abs(0x1809); return 0xF693;
+    case 0xF693: return c.jsr(0xF693,0xF737);
+    case 0xF696: c.stz_abs(0x22A5); return 0xF699;
+    case 0xF699: c.lda_imm(0x0C); return 0xF69B;
+    case 0xF69B: c.tsb_abs(0x1802); return 0xF69E;
+    case 0xF69E: c.lda_imm(0x60); return 0xF6A0;
+    case 0xF6A0: c.sta_abs(0x180D); return 0xF6A3;
+    case 0xF6A3: c.cla(); return 0xF6A4;
+    case 0xF6A4: return c.rts();
+    case 0xF6A5: c.clc(); return 0xF6A6;
+    case 0xF6A6: c.lda_abs(0x22A3); return 0xF6A9;
+    case 0xF6A9: c.adc_abs(0x229D); return 0xF6AC;
+    case 0xF6AC: c.sta_abs(0x22A3); return 0xF6AF;
+    case 0xF6AF: c.lda_abs(0x22A2); return 0xF6B2;
+    case 0xF6B2: c.adc_imm(0x00); return 0xF6B4;
+    case 0xF6B4: c.sta_abs(0x22A2); return 0xF6B7;
+    case 0xF6B7: c.lda_abs(0x22A1); return 0xF6BA;
+    case 0xF6BA: c.adc_imm(0x00); return 0xF6BC;
+    case 0xF6BC: c.sta_abs(0x22A1); return 0xF6BF;
+    case 0xF6BF: c.sec(); return 0xF6C0;
+    case 0xF6C0: c.lda_abs(0x229E); return 0xF6C3;
+    case 0xF6C3: c.sbc_abs(0x229D); return 0xF6C6;
+    case 0xF6C6: c.sta_abs(0x229E); return 0xF6C9;
+    case 0xF6C9: c.lda_abs(0x229F); return 0xF6CC;
+    case 0xF6CC: c.sbc_imm(0x00); return 0xF6CE;
+    case 0xF6CE: c.sta_abs(0x229F); return 0xF6D1;
+    case 0xF6D1: c.lda_abs(0x22A0); return 0xF6D4;
+    case 0xF6D4: c.sbc_imm(0x00); return 0xF6D6;
+    case 0xF6D6: c.sta_abs(0x22A0); return 0xF6D9;
+    case 0xF6D9: return c.rts();
     case 0xF6F4: c.lda_abs(0x180C); return 0xF6F7;
     case 0xF6F7: c.and_imm(0x01); return 0xF6F9;
     case 0xF6F9: return c.bne(0xF700,0xF6FB);
@@ -1079,6 +2237,15 @@ Card::Next ad_read_step(Card& c,std::uint16_t pc) {
     case 0xF723: return c.bne(0xF722,0xF725);
     case 0xF725: c.lda_imm(0x08); return 0xF727;
     case 0xF727: return c.bra(0xF73E);
+    case 0xF729: c.lda_imm(0x03); return 0xF72B;
+    case 0xF72B: c.tsb_abs(0x180D); return 0xF72E;
+    case 0xF72E: c.lda_imm(0x01); return 0xF730;
+    case 0xF730: c.trb_abs(0x180D); return 0xF733;
+    case 0xF733: c.lda_imm(0x02); return 0xF735;
+    case 0xF735: return c.bra(0xF73E);
+    case 0xF737: c.lda_imm(0x10); return 0xF739;
+    case 0xF739: c.tsb_abs(0x180D); return 0xF73C;
+    case 0xF73C: c.lda_imm(0x10); return 0xF73E;
     case 0xF73E: c.trb_abs(0x180D); return 0xF741;
     case 0xF741: return c.rts();
     case 0xF742: c.stx_abs(0x1808); return 0xF745;
@@ -1087,7 +2254,7 @@ Card::Next ad_read_step(Card& c,std::uint16_t pc) {
     case 0x228E: return c.stub_mpr();
     case 0x2290: return c.stub_return();
     }
-    throw Fault("ad_read reached a card PC it does not model");
+    throw Fault("a resumable firmware routine reached a card PC it does not model");
 }
 
 bool comparable(const FirmwareAccess& access) {
@@ -1170,7 +2337,9 @@ namespace {
 // The card-PC step function of a resumable service, or nullptr.
 Card::Next (*resumable_step(FirmwareService service))(Card&,std::uint16_t) {
     switch(service) {
-    case FirmwareService::ad_read: return ad_read_step;
+    case FirmwareService::ad_read: case FirmwareService::cd_read:
+    case FirmwareService::ad_trans: case FirmwareService::ad_cplay:
+    case FirmwareService::cd_base: case FirmwareService::cd_play: return card_step;
     default: return nullptr;
     }
 }
@@ -1232,7 +2401,10 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::cd_fade: cd_fade(routine);break;
     case FirmwareService::ad_stop: ad_stop(routine);break;
     case FirmwareService::ad_stat: ad_stat(routine);break;
-    case FirmwareService::ad_read: throw Fault("resumable firmware service reached the single-run path");
+    case FirmwareService::ad_read: case FirmwareService::cd_read:
+    case FirmwareService::ad_trans: case FirmwareService::ad_cplay:
+    case FirmwareService::cd_base: case FirmwareService::cd_play:
+        throw Fault("resumable firmware service reached the single-run path");
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

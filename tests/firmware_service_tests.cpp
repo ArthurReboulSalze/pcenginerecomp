@@ -1,6 +1,7 @@
 #include "pce/runtime.hpp"
 #include "pce/checkpoint.hpp"
 #include "pce/firmware_services.hpp"
+#include "pce/sector.hpp"
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -210,6 +211,55 @@ void set_args(pce::Bus& b,unsigned ax,unsigned bx,unsigned cx,unsigned dx) {
     for(unsigned i=0;i<4;++i) {(*b.bytes)[0x1F00F8+2*i]=std::uint8_t(args[i]);(*b.bytes)[0x1F00F9+2*i]=std::uint8_t(args[i]>>8);}
 }
 unsigned word(pce::Bus& b,unsigned address) {return ram(b,address)|ram(b,address+1)<<8;}
+// cd_read through the clocked CD transport, from an authored eight-sector disc:
+// two sectors to CPU memory, then 300 bytes from the middle of a third.
+struct AuthoredDisc final:pce::SectorProvider {
+    pce::CdToc geometry;
+    AuthoredDisc() {geometry.track_count=1;geometry.tracks[0]={0,4};geometry.leadout_lba=8;geometry.image_sha256=std::string(64,'a');}
+    static std::uint8_t byte(std::uint32_t lba,unsigned i) {return static_cast<std::uint8_t>(0x5D+i*13+(i>>8)*7+lba*41);}
+    const pce::CdToc& toc() const override {return geometry;}
+    pce::Sector read(std::uint32_t lba) override {
+        require(lba<8,"cd_read asked for a sector outside the authored disc");
+        pce::Sector sector{};for(unsigned i=0;i<sector.size();++i)sector[i]=byte(lba,i);return sector;
+    }
+};
+// cd_base sets the base sectors without the drive in its LBA and BCD MSF forms
+// (the latter through card bank 1 and decimal arithmetic): MSF 00:02:20 is
+// LBA 20, as MSF counts the 150-sector lead-in. _cl bit 1 keeps the first base.
+void cd_base_modes() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    const auto call=[&](unsigned al,unsigned ah,unsigned bl,unsigned bh,unsigned cl) {
+        const unsigned regs[]={al,ah,bl,bh,cl,0,0,0};
+        for(unsigned i=0;i<8;++i)(*b.bytes)[0x1F00F8+i]=static_cast<std::uint8_t>(regs[i]);
+        return run(b,services,called(0xE006));
+    };
+    const auto base=[&](unsigned address) {return ram(b,address)<<16|ram(b,address+1)<<8|ram(b,address+2);};
+    call(0x01,0x23,0x45,0x00,0x00);
+    require(base(0x2274)==0x012345 && base(0x2277)==0x012345,"cd_base LBA form differs");
+    const auto msf=call(0x00,0x02,0x20,0x40,0x02);
+    require(base(0x2274)==0x012345 && base(0x2277)==20,"cd_base BCD MSF form differs");
+    require(msf.exit.mpr[6]==0x07,"cd_base did not restore MPR6 after card bank 1");
+}
+void cd_read_sectors() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    b.kind[0xFF]=pce::BankKind::io;b.enable_cd_transport();b.enable_adpcm();
+    b.cd.set_sector_provider(std::make_shared<AuthoredDisc>());
+    // _ax bytes, _bx destination, _cl:_ch:_dl sector (base 0), _dh type 0.
+    const auto read=[&](unsigned sector,unsigned length,unsigned destination,std::uint64_t ticks) {
+        (*b.bytes)[0x1F00F8]=std::uint8_t(length);(*b.bytes)[0x1F00F9]=std::uint8_t(length>>8);
+        (*b.bytes)[0x1F00FA]=std::uint8_t(destination);(*b.bytes)[0x1F00FB]=std::uint8_t(destination>>8);
+        (*b.bytes)[0x1F00FC]=0;(*b.bytes)[0x1F00FD]=0;(*b.bytes)[0x1F00FE]=std::uint8_t(sector);(*b.bytes)[0x1F00FF]=0;
+        auto s=called(0xE009);s.ticks=ticks;s.cycles=ticks/3;
+        return run(b,services,s);
+    };
+    const auto first=read(3,0x1000,0x2400,0);
+    require(first.exit.a==0 && services.suspended()==0,"cd_read of two sectors failed");
+    for(unsigned i=0;i<0x1000;++i)require(ram(b,0x2400+i)==AuthoredDisc::byte(3+i/2048,i%2048),"cd_read sector bytes differ");
+    const auto partial=read(6,300,0x3400,first.exit.ticks);
+    require(partial.exit.a==0,"cd_read of part of a sector failed");
+    for(unsigned i=0;i<300;++i)require(ram(b,0x3400+i)==AuthoredDisc::byte(6,i),"cd_read partial bytes differ");
+    require(ram(b,0x3400+300)==0,"cd_read wrote past the requested length");
+}
 // ad_read is resumable: a timer IRQ due inside it is taken at that card
 // instruction (the authored handler at $3000 acknowledges and RTIs), and the
 // routine continues where it stopped, ending with the same bytes as a run
@@ -470,7 +520,7 @@ void refusals() {
     require(!none.entered(called(0xE0BD)),"disabled service intercepted");
     auto other=called(0xE0BD);other.mpr[7]=1;
     require(!services.entered(other),"service matched another MPR7");
-    require(pce::firmware_service_named("ma_mul8u")==pce::FirmwareService::ma_mul8u && !pce::firmware_service_named("cd_read"),
+    require(pce::firmware_service_named("ma_mul8u")==pce::FirmwareService::ma_mul8u && !pce::firmware_service_named("no_such_service"),
             "service names differ");
     s=called(0xE0BD);
     require(pce::step(b,s,0,pce::ExecutionPolicy::hybrid)==pce::Exit::budget,"service ran past its deadline");
@@ -526,7 +576,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

@@ -45,6 +45,14 @@ public:
     std::optional<std::uint8_t> peek(std::uint32_t physical) const {
         return bus_.peek(physical);
     }
+    // VRAM, VCE palette/control, VDC registers, SAT and per-line scroll exactly
+    // as this completed frame displayed them; nullptr when the host has not
+    // latched that frame (for example straight after a checkpoint restore).
+    // Return false from the renderer then, to publish the guest frame.
+    const FrameVideoState* video_state() const {
+        const auto* state=bus_.vdc.video.state();
+        return state && state->sequence==sequence ? state:nullptr;
+    }
 
 private:
     const Bus& bus_;

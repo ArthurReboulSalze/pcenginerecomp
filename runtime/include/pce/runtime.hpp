@@ -272,7 +272,7 @@ private:
     void compare_line();
     void horizontal_edge();
     void dot_tick();
-    void line_tick();
+    void line_tick(const Vce* palette=nullptr);
     void raster_event();
     void fetch_sprite_rows();
     void sprite_collision();

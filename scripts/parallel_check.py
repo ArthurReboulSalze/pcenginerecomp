@@ -61,7 +61,7 @@ def run(root, build, environment, native, *, jobs, python_timeout, rerun_failed=
         heavy_jobs=None, out=sys.stdout):
     """native: ordered list of (name, command, env-or-None). Returns the process exit code."""
     root, build = Path(root), Path(build).resolve()
-    heavy_jobs = max(1, jobs // 2) if heavy_jobs is None else heavy_jobs
+    heavy_jobs = max(1, jobs // 4) if heavy_jobs is None else heavy_jobs
     heavy = heavy_modules(root)
     commands = {name: (command, environment, python_timeout) for name, command in python_jobs(root).items()}
     for name, command, env in native:

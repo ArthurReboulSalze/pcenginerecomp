@@ -2,11 +2,28 @@
 #include "pce/video.hpp"
 #include <array>
 #include <cstdint>
+#include <memory>
 
 namespace pce {
 struct Vdc;
 struct Vce;
 struct CheckpointAccess;
+
+// Read-only video state as the VDC/VCE displayed one completed frame, for port
+// renderers and development checks. Host diagnostics, never guest state: it is
+// not serialized, and after a checkpoint restore it is absent until the next
+// complete frame. line_scroll holds the BXR/BYR each displayed line used.
+struct FrameVideoState {
+    bool valid=false; // Set only when a completed frame is latched.
+    std::uint64_t sequence=0;
+    std::array<std::uint16_t,32768> vram{};
+    std::array<std::uint16_t,512> palette{};
+    std::uint8_t vce_control=0;
+    std::array<std::uint16_t,20> vdc_registers{};
+    std::array<std::uint16_t,256> satb{};
+    std::array<std::uint16_t,512> line_scroll_x{}, line_scroll_y{};
+    std::array<bool,512> line_displayed{};
+};
 
 // Guest-clock video output. Publication never advances the guest and host reads
 // never consume a frame. A returned reference stays valid until next publication.
@@ -21,6 +38,13 @@ public:
     std::uint64_t completed_ticks() const { return completed_ticks_; }
     std::uint64_t lines_rendered() const { return lines_rendered_; }
     std::uint64_t pixels_rendered() const { return pixels_rendered_; }
+    // Opt-in frame-state latch (port renderers); off by default and free when off.
+    void capture_state(bool on);
+    bool capturing() const { return state_back_!=nullptr; }
+    // The state of the latest completed frame, or nullptr before one completes.
+    const FrameVideoState* state() const {
+        return state_front_ && state_front_->valid && state_front_->sequence==sequence_ ? state_front_.get():nullptr;
+    }
     // Raster/VDC integration, not host presentation entry points.
     void register_write(const Vdc&, unsigned index, bool high);
     void latch_y(const Vdc&);
@@ -31,7 +55,7 @@ public:
     void begin_line(Vdc&);
     void pixel(const Vdc&, const Vce&);
     void end_line();
-    void frame_boundary(const Vdc&);
+    void frame_boundary(const Vdc&, const Vce* palette=nullptr);
 private:
     friend struct CheckpointAccess;
     VideoFrame front_, back_;
@@ -43,6 +67,7 @@ private:
     // Guest latch history, retained even when framebuffer output is disabled.
     int latch_x_clock_=-1, latch_y_clock_=-1, byr_lsb_write_clock_=-1;
     bool bxr_written_before_latch_=false;
+    std::unique_ptr<FrameVideoState> state_front_, state_back_;
     bool in_latch_window(const Vdc&, int clock) const;
     void reload_y(const Vdc&);
     void prepare_frame(const Vdc&);

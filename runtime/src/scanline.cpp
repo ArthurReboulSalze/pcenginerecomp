@@ -93,6 +93,10 @@ void VideoOutput::begin_line(Vdc& vdc) {
                                                 std::span(indices_).first(line_width_));
     active_=enabled && vdc.raster.v_state==1 && row_<back_.height;
     if(!active_) return;
+    if(state_back_ && row_<state_back_->line_displayed.size()) {
+        state_back_->line_scroll_x[row_]=scroll_x_;state_back_->line_scroll_y[row_]=scroll_y_;
+        state_back_->line_displayed[row_]=true;
+    }
     ++lines_rendered_;
     if(!burst_ && !guest_fetch) render_scanline_indices(vdc,row_,scroll_x_,scroll_y_,control_,mode_,
                                       std::span(indices_).first(line_width_),true);
@@ -114,7 +118,11 @@ void VideoOutput::end_line() {
     active_=false;latch_x_clock_=latch_y_clock_=byr_lsb_write_clock_=-1;
     bxr_written_before_latch_=false;
 }
-void VideoOutput::frame_boundary(const Vdc& vdc) {
+void VideoOutput::capture_state(bool on) {
+    if(!on) {state_front_.reset();state_back_.reset();return;}
+    if(!state_back_) {state_front_=std::make_unique<FrameVideoState>();state_back_=std::make_unique<FrameVideoState>();}
+}
+void VideoOutput::frame_boundary(const Vdc& vdc, const Vce* palette) {
     control_=(control_&~192)|(vdc.reg[5]&192);
     burst_=(vdc.reg[5]&192)==0;
     if(!enabled) return;
@@ -122,6 +130,15 @@ void VideoOutput::frame_boundary(const Vdc& vdc) {
         throw Fault("continuous video sequence overflow");
     std::swap(front_,back_);
     ++sequence_;completed_ticks_=vdc.raster.master_ticks;
+    if(state_back_) {
+        // VRAM, palette, registers and SAT as the frame completed; its lines
+        // already recorded their own scroll while they were displayed.
+        auto& state=*state_back_;
+        state.valid=true;state.sequence=sequence_;state.vram=*vdc.vram;state.vdc_registers=vdc.reg;state.satb=vdc.satb;
+        if(palette) {state.palette=palette->palette;state.vce_control=palette->control;}
+        std::swap(state_front_,state_back_);
+        state_back_->line_displayed.fill(false);
+    }
     prepare_frame(vdc);
 }
 void Bus::enable_continuous_video() {

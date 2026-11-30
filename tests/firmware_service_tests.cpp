@@ -148,6 +148,18 @@ void vdc_routines() {
         require(ram(b,0x20F3)==0x88 && (b.vdc.reg[5]&0xFF)==0x88 && r.exit.cycles==42+2,"ex_irqon CR differs");
     }
 }
+// Host configuration survives checkpoint restore: services keep replacing.
+void restore_keeps_services() {
+    auto bus=machine();auto& b=*bus;auto services=all();b.firmware=&services;
+    pce::Cpu s=called(0xE096);
+    const auto saved=pce::encode_checkpoint(b,s);
+    pce::restore_checkpoint(b,s,saved);
+    require(b.firmware==&services,"checkpoint restore dropped the firmware services");
+    caller(b,s);
+    require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed &&
+            services.calls(pce::FirmwareService::ex_dspon)==1 && s.interpreter_steps==0,"restored host did not replace");
+    b.firmware=nullptr;
+}
 void refusals() {
     auto bus=machine();auto& b=*bus;auto services=all();
     auto s=called(0xE0BD);s.mpr[1]=0xF9;b.firmware=&services;
@@ -214,7 +226,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

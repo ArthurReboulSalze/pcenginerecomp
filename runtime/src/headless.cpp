@@ -1187,6 +1187,8 @@ int main(int argc, char** argv) {
         std::uint64_t last_presented=0;
         std::uint64_t presentation_epoch=0;
 #ifdef PCE_PORT_RENDERER
+        // A port view reads the frame-latched video state; capture it only then.
+        if(port_view)bus.vdc.video.capture_state(true);
         pce::VideoFrame port_frame;
         pce::DesktopExtent rendered_drawable;
         std::uint64_t seen_resize_events=0;

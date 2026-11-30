@@ -55,6 +55,31 @@ are bounded to 1,024 cells per axis/one million cells; up to 65,536 complete 8×
 tiles are allowed. Invalid shapes, indices and colors fail explicitly. All source
 spans must remain immutable for the call.
 
+## Frame-latched video state
+
+A port renderer often has to draw tiles and sprites that are not in the guest
+frame, and their graphics live only in VRAM and the VCE. `DesktopFrameInput::
+video_state()` returns a read-only `FrameVideoState` for the frame being
+presented, holding what the VDC and VCE displayed:
+
+| Field | Contents |
+| --- | --- |
+| `vram` | All 32,768 VRAM words at frame completion |
+| `palette`, `vce_control` | The 512 VCE GRB entries and the control byte at completion |
+| `vdc_registers` | All 20 VDC registers at completion (MWR, CR, timing, ...) |
+| `satb` | The VDC's internal sprite table (after SATB DMA) at completion |
+| `line_scroll_x`, `line_scroll_y`, `line_displayed` | The BXR/BYR each displayed line actually rendered with |
+
+The per-line scroll comes from the scanline renderer's own latches, so raster
+splits that rewrite BXR/BYR mid-frame appear line by line. VRAM and the palette
+are copied when the frame completes, so the next frame's writes never leak in.
+Mid-line palette writes are not separated: the palette is the completion value.
+
+The desktop host latches this state only when a port view is selected. It is host
+diagnostic state, not guest state. Checkpoints are byte-identical with or without
+it, and after a restore `video_state()` is `nullptr` until the next complete
+frame. A renderer should then return `false` to publish the guest frame.
+
 ## Reconstruction, timing and checkpoints
 
 Use [PresentationHistory](PRESENTATION_HISTORY.md) to compare the original-size

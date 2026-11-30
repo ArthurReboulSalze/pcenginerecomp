@@ -234,6 +234,9 @@ std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_
                 "checkpoint recorder profile/schema mismatch");
         auto result=std::make_unique<MachineCheckpoint>();
         result->bus.cd.provider=configured.cd.provider;
+        // Host-selected configuration is never guest state: carry it across restore.
+        result->bus.firmware=configured.firmware;
+        result->bus.vdc.video.capture_state(configured.vdc.video.capturing());
         require(configured.recorder_profile==RecorderProfile::hardware ||
                 configured.recorder_profile==RecorderProfile::pcehawk_2_3_1,"unsupported recorder profile");
         result->bus.recorder_profile=configured.recorder_profile;

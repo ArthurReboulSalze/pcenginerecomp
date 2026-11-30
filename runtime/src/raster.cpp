@@ -117,14 +117,14 @@ void Vdc::dot_tick() {
     // New horizontal events participate in this same dot, as on the VDC.
     if(r.event_remaining>0 && --r.event_remaining==0) raster_event();
 }
-void Vdc::line_tick() {
+void Vdc::line_tick(const Vce* palette) {
     auto& r=raster;
     video.end_line();
     r.hclock=0; r.dot=0;
     ++r.vdc_line;
     if(r.compare_pending) compare_line();
     if(r.vdc_line==r.total_lines) {
-        r.vdc_line=0;video.frame_boundary(*this);
+        r.vdc_line=0;video.frame_boundary(*this,palette);
         sprite_control=(sprite_control&~192)|(reg[5]&192);
         sprite_burst=(reg[5]&192)==0;
     }
@@ -163,7 +163,7 @@ void Vdc::advance_raster(std::uint64_t delta, const Vce* palette) {
         if(recorder && r.hclock==237 &&
            r.line==std::min(261U,recorder_display_start+unsigned(reg[13])+1) && (reg[5]&8))status|=32;
         if(recorder && r.hclock==243 && (status&(32|8)))irq1=true;
-        if(r.hclock==1365) line_tick();
+        if(r.hclock==1365) line_tick(palette);
         else if(r.hclock==1128) r.hsync=false;
     }
 }

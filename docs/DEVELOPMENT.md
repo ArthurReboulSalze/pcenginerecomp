@@ -81,7 +81,7 @@ The checks that catch one-line structural mistakes run first:
 `test_abi`. A failure there stops the run within about a minute. Otherwise the
 first failure stops new jobs from starting; `--keep-going` runs everything.
 Test modules that compile consumers (detected from their source) carry their own
-build deadlines, so at most `--heavy-jobs` of them run at once (default: half of
+build deadlines, so at most `--heavy-jobs` of them run at once (default: a quarter of
 `--jobs`). Light modules fill the remaining workers. Windows CI uses
 `--heavy-jobs 1` because its MinGW compiles are the slowest.
 

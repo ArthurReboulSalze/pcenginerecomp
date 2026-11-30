@@ -57,6 +57,16 @@ advances per modeled instruction, as in the real routine. The authored real-card
 driver still matches all 3,596 calls and ends in the identical host state; the
 audio comparison is re-measured on Ys III's next build.
 
+Milestone 2 adds the VDC and VCE routines: the register routines, `ex_sprdma`,
+`ex_satclr`, `ex_sprput`, `ex_scrmod` and `ex_colorcmd`, for 24 services in all.
+`ex_colorcmd` builds a TIA/TAI stub in RAM and calls it, so its replacement runs
+the interpreter's own block transfer (`block_copy`, shared with
+`interpret_block`). The same private driver approach covers every `ex_scrmod`
+branch (narrow, wide, VCE clock bit, each out-of-range bound falling back to
+mode 0) and `ex_colorcmd`'s idle, write, read and background-only requests.
+All 16 calls matched (349-436 cycles for `ex_scrmod`, up to 957 for
+`ex_colorcmd`), and replace mode ends in the identical final host state.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

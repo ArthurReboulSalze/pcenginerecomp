@@ -161,6 +161,84 @@ void sprite_routines() {
     const auto r=run(b,services,full);
     require((r.exit.p&pce::C) && r.exit.cycles==22 && ram(b,0x2216)==0x40,"ex_sprput full-table path differs");
 }
+// ex_scrmod: VDC timing registers and the VCE dot clock from mode/width/height.
+// Register values are worked by hand from the card's arithmetic (comments).
+std::unique_ptr<pce::Bus> video_machine() {
+    auto bus=machine();bus->kind[0xFF]=pce::BankKind::io;bus->enable_video();return bus;
+}
+void screen_mode() {
+    struct Case {std::uint8_t a,x,y;std::uint16_t r10,r11,r12,r13,r14;std::uint8_t vce,mwr,exit_a,exit_y;bool error;unsigned cycles;};
+    const Case cases[]={
+        // 32x30 tiles: HDW = 32-1, VDW = 30*8-1; VCR = (240+2)/2 + $7D + carry.
+        {0x00,0x20,0x1E,0x0202,0x041F,0x0F02,0x00EF,0x00F6,0x04,0x50,0x50,0x00,false,349},
+        // Wide (bit 0): HSR 3, HDS from $19, HDE from $35; MWR dot width $0A.
+        {0x01,0x20,0x1C,0x0803,0x0C1F,0x1702,0x00DF,0x00EE,0x05,0x5A,0x5A,0x0A,false,351},
+        // Width 9 is out of range: mode 0, 32x30, then A=1 and C set.
+        {0x00,0x09,0x1E,0x0202,0x041F,0x0F02,0x00EF,0x00F6,0x04,0x50,0x01,0x00,true,430},
+        // Height 31 is out of range (Y is checked first).
+        {0x01,0x20,0x1F,0x0202,0x041F,0x0F02,0x00EF,0x00F6,0x04,0x50,0x01,0x00,true,411},
+    };
+    for(const auto& c:cases) {
+        auto bus=video_machine();auto& b=*bus;auto services=all();
+        (*b.bytes)[0x1F0242]=0x5A;  // MWR shadow: ex_dotmod keeps bits 4-6.
+        auto s=called(0xE06F);s.a=c.a;s.x=c.x;s.y=c.y;s.p=c.error ? 0:pce::C;
+        const auto r=run(b,services,s);
+        require(r.exit.cycles==c.cycles,"ex_scrmod cycles differ");
+        require(b.vdc.reg[10]==c.r10 && b.vdc.reg[11]==c.r11,"ex_scrmod horizontal registers differ");
+        require(b.vdc.reg[12]==c.r12 && b.vdc.reg[13]==c.r13 && b.vdc.reg[14]==c.r14,"ex_scrmod vertical registers differ");
+        require(b.vce.control==c.vce && (b.vdc.reg[9]&0xFF)==c.mwr && ram(b,0x2242)==c.mwr,"ex_scrmod VCE clock or MWR differs");
+        require(r.exit.a==c.exit_a && r.exit.y==c.exit_y && ((r.exit.p&pce::C)!=0)==c.error,"ex_scrmod result differs");
+        const std::uint8_t stored_a=c.error ? 0:c.a&5, stored_x=c.error ? 0x20:c.x, stored_y=c.error ? 0x1E:c.y;
+        require(ram(b,0x2244)==stored_a && ram(b,0x2245)==stored_x && ram(b,0x2246)==stored_y,"ex_scrmod mode bytes differ");
+        if(c.error)  // The fallback's BSR return address stays below SP.
+            require(ram(b,0x2100+r.entry.sp)==0xE2 && ram(b,0x2100+r.entry.sp-1)==0xB1,"ex_scrmod fallback stack differs");
+    }
+}
+// ex_colorcmd: the request at $221F moves 16-colour sets between RAM and the VCE
+// through a TIA/TAI stub it builds at $2286.
+void palette_command() {
+    {   // Nothing requested: JMP, LDA, BNE not taken, RTS.
+        auto bus=video_machine();auto& b=*bus;auto services=all();
+        const auto r=run(b,services,called(0xE0E4));
+        require(r.exit.cycles==4+5+2+7 && r.exit.a==0 && (r.exit.p&pce::Z),"ex_colorcmd idle path differs");
+    }
+    {   // Write one background and one sprite set.
+        auto bus=video_machine();auto& b=*bus;auto services=all();
+        for(unsigned i=0;i<64;++i)(*b.bytes)[0x1F0300+i]=static_cast<std::uint8_t>(i*7+1);
+        const std::uint8_t request[]={0x00,0x23,0x01,0x20,0x23,0x01};  // $2220-$2225
+        for(unsigned i=0;i<6;++i)(*b.bytes)[0x1F0220+i]=request[i];
+        (*b.bytes)[0x1F021F]=0x02;
+        auto s=called(0xE0E4);s.x=0x11;s.y=0x22;
+        const auto r=run(b,services,s);
+        // 19 entry + 26 stub setup; per set 41 length + 29 TII + 12 or 14 VCE address
+        // + JSR 7 + TIA 17+7*32 (VCE accesses take one extra cycle) + RTS 7; 12 exit.
+        require(r.exit.cycles==19+26+(41+29+12+7+241+7)+(41+29+14+7+241+7)+12,"ex_colorcmd write cycles differ");
+        for(unsigned i=0;i<16;++i) {
+            const auto color=[&](unsigned offset) {
+                return static_cast<std::uint16_t>((((offset+1)*7+1)&1)<<8|((offset*7+1)&0xFF));
+            };
+            require(b.vce.palette[i]==color(2*i) && b.vce.palette[256+i]==color(32+2*i),"ex_colorcmd written colours differ");
+        }
+        require(b.vce.palette[16]==0 && b.vce.palette[272]==0,"ex_colorcmd wrote past the sets");
+        require(ram(b,0x221F)==0 && ram(b,0x2286)==0xE3 && ram(b,0x2289)==0x04 && ram(b,0x228A)==0x04 &&
+                ram(b,0x228B)==0x20 && ram(b,0x228C)==0x00 && ram(b,0x228D)==0x60,"ex_colorcmd stub differs");
+        require(r.exit.x==0x11 && r.exit.y==0x22,"block transfers did not restore X/Y");
+    }
+    {   // Read one background set back: TAI alternates the VCE data ports.
+        auto bus=video_machine();auto& b=*bus;auto services=all();
+        const std::uint8_t stub[]={0xF3,0x04,0x04};  // Authored: TAI $0404, the card's read template at $E5F0.
+        b.load(0x05F0,stub,3);
+        for(unsigned i=0;i<16;++i)b.vce.palette[i]=static_cast<std::uint16_t>(0x100*(i&1)|i*9);
+        const std::uint8_t request[]={0x00,0x24,0x01,0x00,0x00,0x00};
+        for(unsigned i=0;i<6;++i)(*b.bytes)[0x1F0220+i]=request[i];
+        (*b.bytes)[0x1F021F]=0x01;
+        // 21 entry + TII 17+3*6 + 7; one set 41+29+12+7+(17+7*32)+7; no sprites 9; 12 exit.
+        require(run(b,services,called(0xE0E4)).exit.cycles==21+35+7+337+9+12,"ex_colorcmd read cycles differ");
+        for(unsigned i=0;i<16;++i)
+            require(ram(b,0x2400+2*i)==((i*9)&0xFF) && ram(b,0x2401+2*i)==(0xFE|(i&1)),"ex_colorcmd read colours differ");
+        require(ram(b,0x2286)==0xF3 && ram(b,0x2287)==0x04 && ram(b,0x2288)==0x04 && ram(b,0x221F)==0,"ex_colorcmd read stub differs");
+    }
+}
 // Host configuration survives checkpoint restore: services keep replacing.
 void restore_keeps_services() {
     auto bus=machine();auto& b=*bus;auto services=all();b.firmware=&services;
@@ -239,7 +317,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

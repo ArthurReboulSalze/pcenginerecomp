@@ -160,7 +160,14 @@ void interpret_block(Bus& bus,Cpu& cpu,std::uint8_t opcode) {
         operands[i]=static_cast<std::uint16_t>(lo|(unsigned(hi)<<8));
     }
     const unsigned length=operands[2] ? operands[2]:(recorder?0:65536);
-    auto source=operands[0], destination=operands[1];
+    block_copy(bus,cpu,opcode,operands[0],operands[1],length);
+    if(!recorder) {cpu.x=pop(bus,cpu);cpu.a=pop(bus,cpu);cpu.y=pop(bus,cpu);}
+    bus.clock_cpu(cpu,3);
+    cpu.pc=static_cast<std::uint16_t>(entry+7);
+    ++cpu.interpreter_block_steps; cpu.block_bytes+=length;
+    bus.retire(cpu,0,false);
+}
+void block_copy(Bus& bus,Cpu& cpu,std::uint8_t opcode,std::uint16_t source,std::uint16_t destination,unsigned length) {
     bus.clock_cpu(cpu,14);
     for(unsigned i=0;i<length;++i) {
         const auto value=bus.read_block(cpu,source);
@@ -175,10 +182,5 @@ void interpret_block(Bus& bus,Cpu& cpu,std::uint8_t opcode) {
         }
         bus.clock_cpu(cpu,remaining);
     }
-    if(!recorder) {cpu.x=pop(bus,cpu);cpu.a=pop(bus,cpu);cpu.y=pop(bus,cpu);}
-    bus.clock_cpu(cpu,3);
-    cpu.pc=static_cast<std::uint16_t>(entry+7);
-    ++cpu.interpreter_block_steps; cpu.block_bytes+=length;
-    bus.retire(cpu,0,false);
 }
 } // namespace pce

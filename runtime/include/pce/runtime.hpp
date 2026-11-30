@@ -437,6 +437,9 @@ void push(Bus&, Cpu&, std::uint8_t);
 std::uint8_t pop(Bus&, Cpu&);
 // Interpreter-only block operation. Generated modules emit their own copy loop.
 void interpret_block(Bus&, Cpu&, std::uint8_t opcode);
+// Its transfer: the 14 setup cycles and the byte loop, between the stack pushes
+// and operand fetches before it and the pops and 3 cycles after. length 1-65536.
+void block_copy(Bus&, Cpu&, std::uint8_t opcode, std::uint16_t source, std::uint16_t destination, unsigned length);
 Exit interpret_step(Bus&, Cpu&, std::uint64_t deadline);
 // Defined either by generated code or by the no-module stub. Single-step ABI
 // makes invalidation and every instruction boundary observable from day one.

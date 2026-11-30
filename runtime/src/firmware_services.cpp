@@ -11,7 +11,7 @@ constexpr std::array<FirmwareServiceInfo,firmware_service_count> table{{
     {"ex_scrsiz",0xE069},{"ex_dotmod",0xE06C},{"ex_imode",0xE072},{"ex_vmode",0xE075},
     {"ex_hmode",0xE078},{"ex_rcron",0xE07E},{"ex_rcroff",0xE081},{"ex_irqon",0xE084},
     {"ex_setrcr",0xE0A8},{"ex_setred",0xE0AB},{"ex_setwrt",0xE0AE},{"ex_sprdma",0xE09F},
-    {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},
+    {"ex_satclr",0xE0A2},{"ex_sprput",0xE0A5},{"ex_scrmod",0xE06F},{"ex_colorcmd",0xE0E4},
 }};
 
 // Guest-visible primitives with the interpreter's own operation semantics.
@@ -71,11 +71,41 @@ struct Routine {
     void plp() {s.p=static_cast<std::uint8_t>(pull()&~B);charge(4);}
     void tma6() {s.mpr_latch=s.mpr[6];s.a=s.mpr_latch;charge(4);}
     void tam6() {s.mpr[6]=s.a;s.mpr_latch=s.a;charge(5);}
-    void rts() {
+    // RTS; the routine's own last one closes it, a subroutine's returns inside it.
+    void rts(bool last=true) {
         const auto low=pull(),high=pull();
-        s.pc=static_cast<std::uint16_t>((low|(unsigned(high)<<8))+1);charge(7,true);
+        s.pc=static_cast<std::uint16_t>((low|(unsigned(high)<<8))+1);charge(7,last);
     }
     void branch(bool taken) {charge(taken ? 4:2);}
+    // JSR (7 cycles) or BSR (8) within the card: the return address minus one.
+    void call(std::uint16_t return_pc,unsigned count) {push_word(return_pc);charge(count);}
+    void lsr_a() {flag(C,(s.a&1)!=0);s.a=static_cast<std::uint8_t>(s.a>>1);s.nz(s.a);charge(2);}
+    void eor(std::uint8_t value) {s.a^=value;s.nz(s.a);charge(2);}
+    void adc_imm(std::uint8_t value) {adc(value);charge(2);}
+    void lda(std::uint8_t value) {s.a=value;s.nz(s.a);charge(2);}
+    void cla() {s.a=0;charge(2);}  // No flags.
+    void clc() {flag(C,false);charge(2);}
+    void tax() {s.x=s.a;s.nz(s.x);charge(2);}
+    void tay() {s.y=s.a;s.nz(s.y);charge(2);}
+    void txa() {s.a=s.x;s.nz(s.a);charge(2);}
+    void tya() {s.a=s.y;s.nz(s.a);charge(2);}
+    void dex() {--s.x;s.nz(s.x);charge(2);}
+    void ina() {++s.a;s.nz(s.a);charge(2);}
+    void rol(std::uint16_t address) {  // ROL abs on work RAM.
+        const auto value=read(address);const bool carry=(s.p&C)!=0;flag(C,(value&0x80)!=0);
+        const auto result=static_cast<std::uint8_t>((value<<1)|(carry ? 1:0));
+        write(address,result);s.nz(result);charge(7);
+    }
+    // A block-transfer instruction (TII/TIA/TAI/...): the interpreter's stack
+    // pushes, transfer and pops, with its own per-byte device timing.
+    void block(std::uint8_t opcode,std::uint16_t source,std::uint16_t destination,std::uint16_t length) {
+        const auto before=s.cycles;
+        push(s.y);push(s.a);push(s.x);
+        block_copy(bus,s,opcode,source,destination,length ? length:65536U);
+        s.x=pull();s.a=pull();s.y=pull();
+        bus.clock_cpu(s,3);
+        cycles+=static_cast<unsigned>(s.cycles-before);charge(0);
+    }
 };
 
 void require_entry(const Cpu& s,FirmwareService service,bool arithmetic) {
@@ -172,8 +202,8 @@ void ora_abs(Routine& r,std::uint16_t address) {r.s.a|=r.read(address);r.s.nz(r.
 void and_imm(Routine& r,std::uint8_t value) {r.s.a&=value;r.s.nz(r.s.a);r.charge(2);}
 
 // MWR shadow $2242: ex_scrsiz sets the map-size bits 4-6, ex_dotmod the rest.
-void mwr(Routine& r,FirmwareService service) {
-    auto& s=r.s;r.charge(4);
+void mwr_body(Routine& r,FirmwareService service,bool last) {
+    auto& s=r.s;
     if(service==FirmwareService::ex_scrsiz) {
         and_imm(r,0x07);for(unsigned shift=0;shift<4;++shift)r.asl_a();
         s.y=s.a;s.nz(s.y);r.charge(2);s.a=0x8F;s.nz(s.a);r.charge(2);r.branch(true);
@@ -182,8 +212,9 @@ void mwr(Routine& r,FirmwareService service) {
     }
     and_abs(r,0x2242);r.write(0x2242,s.a);r.charge(5);s.a=s.y;s.nz(s.a);r.charge(2);
     ora_abs(r,0x2242);r.write(0x2242,s.a);r.charge(5);
-    select(r,0x09);load_abs(r,0x2242);r.store(0x0002,s.a,5);r.rts();
+    select(r,0x09);load_abs(r,0x2242);r.store(0x0002,s.a,5);r.rts(last);
 }
+void mwr(Routine& r,FirmwareService service) {r.charge(4);mwr_body(r,service,true);}
 // CR high-byte shadow $20F4 (increment bits 3-4), then VDC R5 high.
 void increment(Routine& r,FirmwareService service) {
     auto& s=r.s;r.charge(4);
@@ -251,6 +282,102 @@ void sprput(Routine& r) {
         const auto value=static_cast<std::uint8_t>(r.read(0x2216)+1);s.nz(value);r.store(0x2216,value,7);
     }
     s.y=r.pull();s.nz(s.y);r.charge(4);r.rts();
+}
+
+// ex_scrmod: the screen mode at $2244-$2246 (A: mode bits 0 and 2; X: display
+// width in tiles; Y: height). Bit 0 selects the wide (10 MHz dot clock) table.
+// Out-of-range values fall back to mode 0, 32x30, and return A=1 with C set.
+void scrmod_vertical(Routine& r) {  // $E35A: VSR/VDS, VDW, VCR and the VCE clock.
+    auto& s=r.s;
+    select(r,0x0C);r.st(2,0x02);
+    load_abs(r,0x2246);r.asl_a();r.asl_a();r.asl_a();r.tax();r.dex();r.lsr_a();r.eor(0xFF);r.clc();r.adc_imm(0x88);
+    r.store(0x0003,s.a,5);
+    select(r,0x0D);r.store(0x0002,s.x,5);r.st(3,0x00);
+    select(r,0x0E);r.txa();r.ina();r.ina();r.lsr_a();r.adc_imm(0x7D);r.store(0x0002,s.a,5);r.st(3,0x00);
+    load_abs(r,0x2244);r.eor(0x04);r.store(0x0400,s.a,5);r.rts(false);
+}
+void scrmod_body(Routine& r,bool last);
+void scrmod_default(Routine& r,bool last) {  // $E2AB
+    auto& s=r.s;
+    r.cla();s.x=0x20;s.nz(s.x);r.charge(2);s.y=0x1E;s.nz(s.y);r.charge(2);
+    r.call(0xE2B1,8);scrmod_body(r,false);
+    r.lda(0x01);r.flag(C,true);r.charge(2);r.rts(last);
+}
+void scrmod_body(Routine& r,bool last) {  // $E2B6
+    auto& s=r.s;
+    r.write(0x2244,s.a);r.charge(5);and_imm(r,0x05);r.write(0x2244,s.a);r.charge(5);
+    r.write(0x2245,s.x);r.charge(5);r.write(0x2246,s.y);r.charge(5);
+    const auto in_range=[&](std::uint8_t low,std::uint8_t high) {  // CMP/BCC, CMP/BCS
+        r.compare(s.a,low);r.charge(2);
+        if(!(s.p&C)) {r.branch(true);return false;}
+        r.branch(false);r.compare(s.a,high);r.charge(2);
+        if(s.p&C) {r.branch(true);return false;}
+        r.branch(false);return true;
+    };
+    load_abs(r,0x2246);
+    if(!in_range(0x0A,0x1F)) {scrmod_default(r,last);return;}
+    const auto mode=r.read(0x2244);  // TST #$01,$2244
+    const bool wide=(mode&1)!=0;
+    s.p=static_cast<std::uint8_t>((s.p&~(N|V|Z))|(mode&0xC0)|(wide ? 0:Z));r.charge(8);r.branch(wide);
+    load_abs(r,0x2245);
+    if(!(wide ? in_range(0x10,0x2D):in_range(0x0A,0x23))) {scrmod_default(r,last);return;}
+    r.call(wide ? 0xE323:0xE2E1,8);scrmod_vertical(r);
+    // HSR/HDS, then HDW/HDE from the width.
+    select(r,0x0A);r.st(2,wide ? 0x03:0x02);
+    load_abs(r,0x2245);r.tax();r.dex();r.lsr_a();r.eor(0xFF);r.clc();r.adc_imm(wide ? 0x19:0x13);r.store(0x0003,s.a,5);
+    r.clc();r.adc(r.read(0x2245));r.charge(5);r.eor(0xFF);r.tay();
+    select(r,0x0B);r.store(0x0002,s.x,5);r.tya();r.clc();r.adc_imm(wide ? 0x35:0x27);r.store(0x0003,s.a,5);
+    if(wide)r.lda(0x0A); else r.cla();  // The MWR dot width for ex_dotmod's body.
+    r.call(wide ? 0xE357:0xE314,7);mwr_body(r,FirmwareService::ex_dotmod,false);
+    r.clc();r.rts(last);
+}
+void scrmod(Routine& r) {r.charge(4);scrmod_body(r,true);}
+
+// ex_colorcmd: the palette request at $221F (0 none, bit 0 clear write, set
+// read). It builds a block-transfer stub at $2286-$228D, JSRs it for the
+// background ($2220 pointer, $2222 count of 16-colour sets) and then the sprite
+// palettes ($2223, $2225), and clears the request.
+void palette_transfer(Routine& r,std::uint16_t count,std::uint16_t pointer,std::uint16_t slot,
+                      bool sprites,std::uint16_t return_pc) {
+    auto& s=r.s;
+    load_abs(r,count);
+    if(!s.a) {r.branch(true);return;}
+    r.branch(false);
+    // Length = count*32 bytes, built in $228B/$228C (count bits 0-4).
+    r.write(0x228C,0);r.charge(5);for(unsigned shift=0;shift<4;++shift)r.asl_a();
+    r.rol(0x228C);r.asl_a();r.rol(0x228C);r.write(0x228B,s.a);r.charge(5);
+    r.block(0x73,pointer,slot,2);  // TII: the RAM pointer into the stub.
+    r.store(0x0402,0,5);
+    if(sprites) {r.lda(0x01);r.store(0x0403,s.a,5);} else r.store(0x0403,0,5);
+    r.call(return_pc,7);
+    // The stub as RAM now holds it: one block instruction, then RTS.
+    const auto word=[&](std::uint16_t address) {
+        return static_cast<std::uint16_t>(r.read(address)|(unsigned(r.read(static_cast<std::uint16_t>(address+1)))<<8));
+    };
+    const auto opcode=r.read(0x2286);
+    if((opcode!=0xE3 && opcode!=0xF3) || r.read(0x228D)!=0x60)
+        throw Fault("ex_colorcmd stub at $2286 is not a TIA/TAI transfer");
+    r.block(opcode,word(0x2287),word(0x2289),word(0x228B));
+    r.rts(false);
+}
+void colorcmd(Routine& r) {
+    auto& s=r.s;r.charge(4);
+    load_abs(r,0x221F);
+    if(!s.a) {r.branch(false);r.rts();return;}
+    r.branch(true);and_imm(r,0x01);
+    const bool read=s.a!=0;
+    if(read) {r.branch(false);r.branch(true);} else r.branch(true);  // BEQ, then BNE
+    if(read) {
+        r.block(0x73,0xE5F0,0x2286,3);  // TAI $0404 from the card: VCE data to RAM.
+    } else {
+        r.lda(0xE3);r.write(0x2286,s.a);r.charge(5);  // TIA to VCE data $0404.
+        r.lda(0x04);r.write(0x2289,s.a);r.charge(5);r.write(0x228A,s.a);r.charge(5);
+    }
+    r.lda(0x60);r.write(0x228D,s.a);r.charge(5);
+    const std::uint16_t slot=read ? 0x2289:0x2287;
+    palette_transfer(r,0x2222,0x2220,slot,false,read ? 0xE5C3:0xE565);
+    palette_transfer(r,0x2225,0x2223,slot,true,read ? 0xE5EB:0xE58D);
+    r.write(0x221F,0);r.charge(5);r.rts();
 }
 
 bool comparable(const FirmwareAccess& access) {
@@ -330,7 +457,7 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     if(!enabled(service))throw Fault("firmware service is not enabled");
     if(s.pc!=firmware_service_info(service).entry || s.mpr[7]!=0)throw Fault("firmware service entered at another identity");
     require_entry(s,service,service==FirmwareService::ex_binbcd || service==FirmwareService::ma_mul8u ||
-                  service==FirmwareService::ex_sprput);
+                  service==FirmwareService::ex_sprput || service==FirmwareService::ex_scrmod);
     bus.begin_instruction(s);
     Routine routine{bus,s};
     switch(service) {
@@ -347,6 +474,8 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     case FirmwareService::ex_sprdma: sprdma(routine);break;
     case FirmwareService::ex_satclr: satclr(routine);break;
     case FirmwareService::ex_sprput: sprput(routine);break;
+    case FirmwareService::ex_scrmod: scrmod(routine);break;
+    case FirmwareService::ex_colorcmd: colorcmd(routine);break;
     }
     s.p&=static_cast<std::uint8_t>(~T); // The final RTS clears T like any instruction.
     ++calls_[index(service)];

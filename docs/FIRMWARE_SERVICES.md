@@ -87,11 +87,16 @@ real PC to interrupt.
 | `$E09F` | `ex_sprdma` | SATB DMA source (R19) from `$2214`/`$2215` |
 | `$E0A2` | `ex_satclr` | Clears the 256-word sprite table at `satb_addr` and resets the slot `$2216` |
 | `$E0A5` | `ex_sprput` | Writes the entry at `$2217-$221E` to slot `$2216` and advances it; a full table sets C |
+| `$E06F` | `ex_scrmod` | Screen mode from A (bits 0, 2), X (width in tiles) and Y (height): VDC R10-R14, the VCE dot clock and MWR via `ex_dotmod`'s body. Out of range: mode 0, 32x30, then A = 1 and C set |
+| `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
-reproduce through the interpreter's timed write path. Milestone 1 covered the
-first eight routines; milestone 2 adds the VDC register routines. CD, ADPCM, BRAM,
-PSG, the remaining VDC/VCE routines (`ex_scrmod`, `ex_colorcmd`) and joypad routines, the interrupt handlers and a boot that starts
+reproduce through the interpreter's timed write path. Each VCE access
+costs one extra cycle as well. A block transfer inside a routine (`ex_colorcmd`'s
+TII and its stub's TIA/TAI) runs through the interpreter's own transfer, with
+its stack pushes, setup cycles and per-byte device timing. Milestone 1 covered the
+first eight routines; milestone 2 adds the VDC and VCE routines. CD, ADPCM, BRAM,
+PSG and joypad routines, the interrupt handlers and a boot that starts
 at the disc's IPL are later milestones. A package without a BIOS file is not
 supported yet: `[firmware_services]` still requires the hashed BIOS.
 

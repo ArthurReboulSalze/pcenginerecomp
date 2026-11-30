@@ -67,7 +67,7 @@ presented, holding what the VDC and VCE displayed:
 | `vram` | All 32,768 VRAM words at frame completion |
 | `palette`, `vce_control` | The 512 VCE GRB entries and the control byte at completion |
 | `vdc_registers` | All 20 VDC registers at completion (MWR, CR, timing, ...) |
-| `satb` | The VDC's internal sprite table (after SATB DMA) at completion |
+| `satb` | The VDC's internal sprite table as the frame's first displayed line saw it: the sprites this frame showed. The end-of-frame SATB DMA happens in VBlank and already holds the next frame's table, so a completion copy would be one frame ahead |
 | `line_scroll_x`, `line_scroll_y`, `line_displayed` | The BXR/BYR each displayed line actually rendered with |
 
 The per-line scroll comes from the scanline renderer's own latches, so raster

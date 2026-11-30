@@ -53,6 +53,17 @@ void latch() {
     const pce::DesktopFrameInput input(b,pce::PortView::four_three);
     require(input.video_state()==state,"renderer input does not expose the latched state");
 }
+// The latched SAT is the table the frame displayed, not the one the end-of-frame
+// SATB DMA has already loaded for the next frame (#116).
+void displayed_satb() {
+    auto m=machine();auto& b=m->bus;b.vdc.video.capture_state(true);
+    b.vdc.satb.fill(0x1111);complete_frame(*m);
+    advance(*m,100*line);b.vdc.satb.fill(0x2222);  // As a VBlank DMA would, after display began.
+    complete_frame(*m);
+    require(b.vdc.video.state()->satb[0]==0x1111,"latched SAT is not the one this frame displayed");
+    complete_frame(*m);
+    require(b.vdc.video.state()->satb[0]==0x2222,"next frame did not latch the new SAT");
+}
 void checkpoint() {
     auto m=machine();auto& b=m->bus;b.vdc.video.capture_state(true);
     complete_frame(*m);complete_frame(*m);
@@ -73,7 +84,7 @@ void checkpoint() {
 
 int main() {
     try {
-        latch();checkpoint();
+        latch();displayed_satb();checkpoint();
         std::cout<<"frame video state checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

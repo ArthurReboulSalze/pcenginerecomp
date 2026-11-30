@@ -96,6 +96,9 @@ void VideoOutput::begin_line(Vdc& vdc) {
     if(state_back_ && row_<state_back_->line_displayed.size()) {
         state_back_->line_scroll_x[row_]=scroll_x_;state_back_->line_scroll_y[row_]=scroll_y_;
         state_back_->line_displayed[row_]=true;
+        // The SAT this frame's sprites used: the end-of-frame SATB DMA (in VBlank,
+        // before completion) already holds the next frame's table.
+        if(!satb_latched_) {state_back_->satb=vdc.satb;satb_latched_=true;}
     }
     ++lines_rendered_;
     if(!burst_ && !guest_fetch) render_scanline_indices(vdc,row_,scroll_x_,scroll_y_,control_,mode_,
@@ -134,10 +137,11 @@ void VideoOutput::frame_boundary(const Vdc& vdc, const Vce* palette) {
         // VRAM, palette, registers and SAT as the frame completed; its lines
         // already recorded their own scroll while they were displayed.
         auto& state=*state_back_;
-        state.valid=true;state.sequence=sequence_;state.vram=*vdc.vram;state.vdc_registers=vdc.reg;state.satb=vdc.satb;
+        state.valid=true;state.sequence=sequence_;state.vram=*vdc.vram;state.vdc_registers=vdc.reg;
+        if(!satb_latched_)state.satb=vdc.satb;  // No displayed line: the completion value.
         if(palette) {state.palette=palette->palette;state.vce_control=palette->control;}
         std::swap(state_front_,state_back_);
-        state_back_->line_displayed.fill(false);
+        state_back_->line_displayed.fill(false);satb_latched_=false;
     }
     prepare_frame(vdc);
 }

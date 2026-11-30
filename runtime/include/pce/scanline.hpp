@@ -20,7 +20,7 @@ struct FrameVideoState {
     std::array<std::uint16_t,512> palette{};
     std::uint8_t vce_control=0;
     std::array<std::uint16_t,20> vdc_registers{};
-    std::array<std::uint16_t,256> satb{};
+    std::array<std::uint16_t,256> satb{};  // As the frame's first displayed line saw it
     std::array<std::uint16_t,512> line_scroll_x{}, line_scroll_y{};
     std::array<bool,512> line_displayed{};
 };
@@ -68,6 +68,7 @@ private:
     int latch_x_clock_=-1, latch_y_clock_=-1, byr_lsb_write_clock_=-1;
     bool bxr_written_before_latch_=false;
     std::unique_ptr<FrameVideoState> state_front_, state_back_;
+    bool satb_latched_=false;
     bool in_latch_window(const Vdc&, int clock) const;
     void reload_y(const Vdc&);
     void prepare_frame(const Vdc&);

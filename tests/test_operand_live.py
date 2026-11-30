@@ -100,6 +100,33 @@ class OperandLiveTests(unittest.TestCase):
             self.assertNotIn('operand_live', manifest)
             self.assertNotIn('operand_0)|', (Path(other)/'module/module.cpp').read_text(encoding='utf-8'))
 
+    def two_contexts(self, directory, live):
+        """The same load and roots in two contexts that differ only in MPR6; one declares the site live."""
+        path, images, document = authored(directory, live=None)
+        other = copy.deepcopy(document['groups'][0]);other['id'] = 'other';other['mpr'] = MPR[:6]+[133, 0]
+        if live:
+            document['groups'][0]['operand_live'] = [dict(pc=0x4003, opcode=0xA9)]
+        document['groups'].append(other)
+        path.write_text(json.dumps(document), encoding='utf-8')
+        return cd.declare(path, directory/'declared', **images), images
+
+    def test_shared_layout_never_reuses_a_non_live_chunk_for_a_live_context(self):
+        with tempfile.TemporaryDirectory() as other:
+            directory = Path(other)
+            declared, images = self.two_contexts(directory, live=True)
+            manifest = emit_declarations(declared.path, None, directory/'module', source_images=images,
+                                         partition_layout='shared', operand_sharing=True)
+            self.assertEqual(len(manifest['operand_live']['sites']), 1)
+            self.assertEqual(manifest['shared_part_count'], manifest['unshared_partition_count'])  # Not merged (#102).
+            load_native_catalog(directory/'module/module.json', declared.path, source_images=images,
+                                producer_contract='declared-cd-loads-abi29-v1')
+        with tempfile.TemporaryDirectory() as other:
+            directory = Path(other)
+            declared, images = self.two_contexts(directory, live=False)
+            manifest = emit_declarations(declared.path, None, directory/'module', source_images=images,
+                                         partition_layout='shared', operand_sharing=True)
+            self.assertLess(manifest['shared_part_count'], manifest['unshared_partition_count'])  # Ordinary reuse kept.
+
     @unittest.skipUnless(consumer_compiler() and shutil.which('cmake') and shutil.which('ninja'), 'CMake/Ninja/C++ required')
     def test_compiled_sites_follow_rewritten_operands_and_miss_rewritten_opcodes(self):
         emit_declarations(self.declared.path, None, self.root/'module', source_images=self.images)

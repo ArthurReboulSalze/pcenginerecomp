@@ -628,7 +628,9 @@ def _emit_observations(instructions, output, provenance, accounting, extra, excl
     if partition_layout == 'shared':
         unique, shared, remap = {}, [], {}
         for index, items in enumerate(partitions):
-            signature = tuple((ins['pc'], tuple(ins['physical']), tuple(ins['data'])) for ins in items)
+            # A live site's default body is part of the chunk: never reuse it for a non-live context.
+            signature = tuple((ins['pc'], tuple(ins['physical']), tuple(ins['data']), bool(ins.get('operand_live')))
+                              for ins in items)
             if signature not in unique:
                 unique[signature] = len(shared)
                 shared.append(items)

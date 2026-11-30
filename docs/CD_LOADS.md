@@ -104,7 +104,10 @@ variants at a live site are marked live as well.
 The module manifest records the emitted sites as `operand_live` (`schema` 1,
 protocol `guarded_opcode_live_operands_v1`, each site's `pc`, `mpr`, `physical`
 and `opcode`). The native catalogue re-derives them from the declarations and
-refuses any disagreement. Maps without sites emit exactly as before.
+refuses any disagreement. Maps without sites emit exactly as before. The shared partition layout reuses an emitted chunk across
+MPR contexts only when every instruction, including whether it is a live site,
+matches. A context without the live site never lends its chunk to a declared live
+context.
 
 ## Declare, emit and prepare
 

@@ -104,6 +104,13 @@ _DECLARED_EMITTER_SOURCES = _DECLARED_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_S
 _SOURCE_SET_EMITTER_SOURCES = _SOURCE_SET_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
 _OVERLAY_EMITTER_SOURCES = _OVERLAY_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
 _CD_LOADS_EMITTER_SOURCES = _CD_LOADS_EMITTER_SOURCES | {_OPERAND_LIVE_EMITTER_SHA}
+# Shared layouts keep a live site's chunk distinct from a non-live context's (#102).
+_LIVE_SHARED_EMITTER_SHA = '99b56c03ec11b4ef4b7d95492c0457d210e640fed98734b6df9581c5644f07fa'
+_EMITTER_SOURCES[_LIVE_SHARED_EMITTER_SHA] = 'observed-abi29-separated-fetch-v1'
+_DECLARED_EMITTER_SOURCES = _DECLARED_EMITTER_SOURCES | {_LIVE_SHARED_EMITTER_SHA}
+_SOURCE_SET_EMITTER_SOURCES = _SOURCE_SET_EMITTER_SOURCES | {_LIVE_SHARED_EMITTER_SHA}
+_OVERLAY_EMITTER_SOURCES = _OVERLAY_EMITTER_SOURCES | {_LIVE_SHARED_EMITTER_SHA}
+_CD_LOADS_EMITTER_SOURCES = _CD_LOADS_EMITTER_SOURCES | {_LIVE_SHARED_EMITTER_SHA}
 _BUS_TRACE_CONTRACT = dict(schema=1, profile='software-access-callback-v1', code_fetch='separate-v1')
 _RECORDER_PROFILE_CONTRACT = dict(schema=1, profile='pcehawk-2.3.1', protocol='direct-recorder-block-v1')
 _NATIVE_SHA = '6951ccf25b9c079dad86a31f937af81afadae0e28add5e7635da58ca9934e6fd'
@@ -350,7 +357,8 @@ def _layout(manifest, supported, artifacts):
         _expect(manifest, 'unshared_partition_count', len(parts))
         unique, retained = set(), []
         for part in parts:
-            signature = tuple((row['pc'], tuple(row['physical']), tuple(row['data'])) for row in part)
+            signature = tuple((row['pc'], tuple(row['physical']), tuple(row['data']), bool(row.get('operand_live')))
+                              for row in part)
             if signature not in unique:
                 unique.add(signature)
                 retained.append(part)
@@ -702,10 +710,14 @@ def _load_declared_catalog(files, native, selection_source, manifest_path, manif
     if type(manifest.get('scope')) is not str or len(manifest['scope']) > 4096:
         raise ValueError('Module scope requires a bounded string')
     artifacts = _artifacts(files, manifest_path, manifest)
-    _layout(manifest, emitted, artifacts)
     # Declared operand-live sites are admitted from the declarations, never the manifest.
     from .emitter import OPERAND_LIVE_PROTOCOL
     sites = compilation.selection(exclusions).get('operand_live_sites')
+    live = {(site['pc'], tuple(site['mpr']), tuple(site['physical']), site['opcode']) for site in sites or ()}
+    for row in emitted:
+        if (row['pc'], tuple(row['mpr']), tuple(row['physical']), row['data'][0]) in live:
+            row['operand_live'] = True
+    _layout(manifest, emitted, artifacts)
     if sites:
         _expect(manifest, 'operand_live', dict(schema=1, protocol=OPERAND_LIVE_PROTOCOL, sites=sites))
     elif 'operand_live' in manifest:

@@ -211,7 +211,31 @@ class Mcp:
             self.headers["Mcp-Session-Id"] = session
         return result
 
+    # Since Geargrafx 1.8.10 (a8c3a7d), MCP loads and resets follow the Start
+    # Paused setting (off by default) and the game runs until a later
+    # debug_pause, so a reference would begin from an arbitrary state. Where
+    # the server offers stop_at_start, ask for it and require the answer to
+    # say paused. Older servers always stopped at the first instruction.
+    STOP_AT_START_TOOLS = ("load_media", "debug_reset")
+
+    def _offers_stop_at_start(self, tool):
+        if not hasattr(self, "_stop_at_start"):
+            tools = self.rpc("tools/list").get("tools")
+            if not isinstance(tools, list) or any(not isinstance(item, dict) for item in tools):
+                raise RuntimeError("Invalid reference tool list")
+            self._stop_at_start = {
+                item.get("name") for item in tools
+                if isinstance(item.get("inputSchema"), dict)
+                and isinstance(item["inputSchema"].get("properties"), dict)
+                and "stop_at_start" in item["inputSchema"]["properties"]}
+        return tool in self._stop_at_start
+
     def call(self, tool, **arguments):
+        if tool in self.STOP_AT_START_TOOLS and "stop_at_start" not in arguments and self._offers_stop_at_start(tool):
+            answer = self.call(tool, stop_at_start=True, **arguments)
+            if not isinstance(answer, dict) or answer.get("paused") is not True:
+                raise RuntimeError(f"Reference {tool} did not stop at the first instruction")
+            return answer
         result = self.rpc("tools/call", {"name": tool, "arguments": arguments})
         if "isError" in result and type(result["isError"]) is not bool:
             raise RuntimeError(f"Invalid reference isError flag for {tool}")

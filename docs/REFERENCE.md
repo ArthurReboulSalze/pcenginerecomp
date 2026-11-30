@@ -64,6 +64,17 @@ and terminates its own headless portable process on a dedicated loopback
 port. It does not attach to an owner's emulator session or change an AI
 client's plugin configuration.
 
+**Start at the first instruction.** From Geargrafx 1.8.10, MCP `load_media`
+and `debug_reset` follow the emulator's Start Paused setting, which is off by
+default. The game then runs until the adapter's next `debug_pause`, and a
+reference would start from an arbitrary state. When a server offers
+`stop_at_start`, the shared client asks for it on both tools and refuses an
+answer that does not report `paused: true`. Older servers, including the
+pinned oracle, do not offer it and are called as before: those versions
+always stopped at the first instruction under the debugger. The `speed` suite
+on the pinned oracle (`742b2d8d…`) still reports
+`architectural_pass_timing_discrepancy` after this change.
+
 ## Shared HTTP reference boundary
 
 The adapter retains the protocol version selected by a validated initialize

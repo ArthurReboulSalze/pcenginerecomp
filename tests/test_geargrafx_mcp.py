@@ -258,5 +258,47 @@ class GearMcpTests(unittest.TestCase):
                 self.tool(dict(content=content))
 
 
+class StopAtStartTests(unittest.TestCase):
+    """Geargrafx 1.8.10 loads and resets run unless stop_at_start is asked for."""
+
+    def serve(self, offers, answer):
+        calls = []
+
+        def opened(request, timeout):
+            message = json.loads(request.data)
+            if message["method"] == "tools/list":
+                schema = {"properties": {"file_path": {}, **({"stop_at_start": {}} if offers else {})}}
+                result = {"tools": [{"name": "load_media", "inputSchema": schema},
+                                    {"name": "debug_reset", "inputSchema": schema},
+                                    {"name": "debug_pause", "inputSchema": {"properties": {}}}]}
+            else:
+                calls.append(message["params"])
+                result = {"content": [{"type": "text", "text": json.dumps(answer)}]}
+            return Response(encoded(dict(jsonrpc="2.0", id=message["id"], result=result)))
+        return calls, patch("scripts.reference_geargrafx.urllib.request.urlopen", side_effect=opened)
+
+    def test_a_server_that_offers_it_is_asked_to_stop_and_must_say_paused(self):
+        calls, opened = self.serve(True, {"paused": True})
+        with opened:
+            client = Mcp(12345)
+            client.call("load_media", file_path="authored.pce")
+            client.call("debug_reset")
+            client.call("debug_pause")
+        self.assertEqual(calls, [
+            {"name": "load_media", "arguments": {"stop_at_start": True, "file_path": "authored.pce"}},
+            {"name": "debug_reset", "arguments": {"stop_at_start": True}},
+            {"name": "debug_pause", "arguments": {}}])
+        for answer in ({"paused": False}, {}):
+            calls, opened = self.serve(True, answer)
+            with opened, self.assertRaisesRegex(RuntimeError, "did not stop"):
+                Mcp(12345).call("load_media", file_path="authored.pce")
+
+    def test_an_older_server_is_called_as_before(self):
+        calls, opened = self.serve(False, {})
+        with opened:
+            Mcp(12345).call("load_media", file_path="authored.pce")
+        self.assertEqual(calls, [{"name": "load_media", "arguments": {"file_path": "authored.pce"}}])
+
+
 if __name__ == "__main__":
     unittest.main()

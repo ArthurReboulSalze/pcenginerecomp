@@ -23,7 +23,7 @@ MAX_MODULE_MANIFEST_BYTES = 64 * 1024 * 1024
 DISPLAY_SHADERS = ("off", "sharp", "crt", "smooth", "lcd", "mono", "crt-mask")
 SOURCE_DIRS = ("pcerecomp", "runtime", "cmake")
 from .card_data import CARD_DATA_SIZE
-ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge", "card_data"}
+ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge", "card_data", "boot_state"}
 # Opt-in System Card routine replacements, in runtime table order
 # (runtime/src/firmware_services.cpp). See docs/FIRMWARE_SERVICES.md.
 FIRMWARE_SERVICES = ("ex_getver", "ex_setvec", "ex_bgoff", "ex_spron", "ex_dspon", "ex_dspoff",
@@ -130,10 +130,11 @@ def validate_firmware_services(config):
     # banks only, so an unreplaced routine stops instead of running.
     boot = config.get('boot')
     reset = type(boot) is dict and boot.get('mode') == 'system-card-reset' and boot.get('profile') == 'super'
+    card_boot = type(boot) is dict and boot.get('mode') == 'card-data-boot'
     sandbox = 'payload' in config and 'boot' not in config
     if 'card_data' in config:
-        if 'bios' in config or not sandbox:
-            raise ValueError('card_data stands in for bios in a payload sandbox; declare one or the other')
+        if 'bios' in config or not (sandbox or card_boot):
+            raise ValueError('card_data stands in for bios in a payload sandbox or a card-data boot; declare one or the other')
     elif 'bios' not in config or not (reset or sandbox):
         raise ValueError('Firmware services model the Super System Card: use its hashed reset boot or a payload sandbox with bios')
     if config['runtime'].get('recorder_profile', 'hardware') != 'hardware' or 'title_adapter' in config:
@@ -614,6 +615,13 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
             _choice(boot['encoding'], ENCODINGS, 'boot.encoding')
             if 'cartridge' not in config or {'bios', 'bram', 'toc', 'disc', 'libchdr'} & config.keys():
                 raise ValueError('HuCard boot requires cartridge and excludes CD/BIOS/BRAM assets')
+        elif isinstance(candidate, dict) and candidate.get('mode') == 'card-data-boot':
+            # The real card's boot, captured once with the BIOS (boot_state), then
+            # run on card data with every routine replaced (#129).
+            boot = _table(candidate, {'mode', 'profile'}, name='boot')
+            _choice(boot['profile'], ('super',), 'boot.profile')
+            if not {'boot_state', 'card_data', 'firmware_services'} <= config.keys() or 'bios' in config:
+                raise ValueError('card-data boot requires boot_state, card_data and firmware_services, and no bios')
         else:
             boot = _table(candidate, {"mode", "profile"}, optional={"arcade_card"}, name="boot")
             _choice(boot["mode"], ("system-card-reset",), "boot.mode")
@@ -624,6 +632,8 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
                     raise ValueError("Arcade Card Duo requires Super System Card reset boot")
             if "bios" not in config:
                 raise ValueError("System Card reset boot requires hashed bios")
+    if 'boot_state' in config and not (isinstance(config.get('boot'), dict) and config['boot'].get('mode') == 'card-data-boot'):
+        raise ValueError('boot_state starts a card-data boot')
     if not hucard_boot and 'cartridge' in config:
         raise ValueError('Cartridge requires an explicit HuCard reset recipe')
     if type(config["schema"]) is not int or config["schema"] != 1:
@@ -1096,8 +1106,12 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
                 code_capture=None, capture_limit=None, capture_profile='legacy', checkpoint_dir=None, checkpoint_load=None,
                 reference_enabled=False, disc_origin=False, bus_trace=None, bus_trace_calls=None, bus_trace_events=None,
                 title_mode='pristine', title_settings=None, title_audit=None, dev_branches=False,
-                firmware_verify=None):
+                firmware_verify=None, boot_state_out=None):
     config, files = project["config"], project["files"]
+    if boot_state_out is not None:
+        boot = config.get('boot', {})
+        if boot.get('mode') != 'system-card-reset' or boot.get('profile') != 'super' or 'arcade_card' in boot:
+            raise ValueError('A boot state is captured from a Super System Card reset boot with its BIOS')
     firmware = config.get('firmware_services')
     if firmware_verify is not None and firmware is None:
         raise ValueError('Firmware verification requires a declared [firmware_services] section')
@@ -1132,7 +1146,10 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
     if reference_enabled and (dev_port is None or not start_paused or runtime['video'] != 'continuous'):
         raise ValueError('reference_enabled requires continuous paused TCP startup')
     if "boot" in config:
-        if config['boot']['mode'] == 'hucard-reset':
+        if config['boot']['mode'] == 'card-data-boot':
+            command = [str(binary), '--card-data-boot', str(files['boot_state']), str(files['card_data']),
+                       str(limits['steps']), str(limits['ticks']), runtime['tier']]
+        elif config['boot']['mode'] == 'hucard-reset':
             command = [str(binary), '--hucard-reset', config['boot']['profile'], str(files['cartridge']),
                        str(limits['steps']), str(limits['ticks']), runtime['tier'],
                        '--rom-header', config['boot']['header'], '--rom-encoding', config['boot']['encoding']]
@@ -1159,6 +1176,8 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
             continue
         if name == "bios" and "boot" in config:
             continue
+        if name in ("boot_state", "card_data") and config.get("boot", {}).get("mode") == "card-data-boot":
+            continue  # Positional in --card-data-boot.
         command += ["--" + name.replace("_", "-"), str(files[name])]
     if dev_port is not None:
         _integer(dev_port, 0, 65535, "dev_port")
@@ -1182,6 +1201,8 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
         command += ['--firmware-services', ','.join(firmware['services'])]
         if firmware_verify is not None:
             command += ['--firmware-verify', str(Path(firmware_verify).resolve())]
+    if boot_state_out is not None:
+        command += ['--boot-state-out', str(Path(boot_state_out).resolve())]
     _choice(capture_profile, ('legacy', 'extended'), 'capture_profile')
     if code_capture is not None:
         command += ["--code-capture", str(Path(code_capture).resolve())]
@@ -1334,7 +1355,7 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
                    checkpoint_dir=None, checkpoint_load=None, reference_enabled=False, disc_origin=False,
                    bus_trace=None, bus_trace_calls=None, bus_trace_events=None, presentation=None, checkpoint_continuation=None,
                    title_mode='pristine', title_settings=None, title_audit=None, dev_branches=False,
-                   firmware_verify=None):
+                   firmware_verify=None, boot_state_out=None):
     """Validate a built consumer and return argv without executing or reserving output.
 
     Callers own process lifetime, TCP evidence and execution qualification. The
@@ -1347,8 +1368,8 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
             raise ValueError('Title adapters/settings are unsupported by continuation v1')
         if any(type(value) is not bool for value in (start_paused,memory_write,reference_enabled,disc_origin)):
             raise ValueError('Continuation launch controls require booleans')
-        if firmware_verify is not None:
-            raise ValueError('Firmware verification does not support continuation launches')
+        if firmware_verify is not None or boot_state_out is not None:
+            raise ValueError('Firmware verification and boot-state capture do not support continuation launches')
         if (allow_revision_override or memory_write or checkpoint_dir is not None or checkpoint_load is not None
                 or reference_enabled or disc_origin or bus_trace is not None or bus_trace_calls is not None or bus_trace_events is not None):
             raise ValueError('Continuation receipt owns its checkpoint/reference recipe; memory writes, disc origins and bus tracing are unsupported in v1')
@@ -1368,7 +1389,8 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
     destinations = {}
     for role, value, label in (('code_capture', code_capture, 'Code capture'),
                                ('bus_trace', bus_trace, 'Bus trace'),('title_audit',title_audit,'Title audit'),
-                               ('firmware_verify', firmware_verify, 'Firmware verification')):
+                               ('firmware_verify', firmware_verify, 'Firmware verification'),
+                               ('boot_state_out', boot_state_out, 'Boot-state capture')):
         if value is None:
             continue
         path = Path(value).resolve()
@@ -1384,7 +1406,8 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
         bus_trace=destinations.get('bus_trace'), bus_trace_calls=bus_trace_calls,
         bus_trace_events=bus_trace_events,title_mode=title_mode,title_settings=title_settings,
         title_audit=destinations.get('title_audit'), dev_branches=dev_branches,
-        firmware_verify=destinations.get('firmware_verify')) + display_args
+        firmware_verify=destinations.get('firmware_verify'),
+        boot_state_out=destinations.get('boot_state_out')) + display_args
     # Metadata can change while command derivation performs its own I/O. Re-admit
     # the complete package rather than treating an earlier hash as a live lock.
     after, later, later_binary, later_sha = _verified_package(descriptor, build_dir,

@@ -25,8 +25,10 @@ import sys
 # Kept equal to card_data_banks in runtime/include/pce/firmware_services.hpp.
 # Bank 0: interrupt vectors, pad masks ($E51D), the ex_getfnt row table ($F297),
 # ex_colorcmd's read stub ($E5F0), version bytes ($FEDB). Bank 2: the PSG
-# driver's tables. Banks 8-31: the 16x16 (from bank 8) and 12x12 (from bank 24) fonts.
-CARD_DATA_BANKS = (0, 2) + tuple(range(8, 32))
+# driver's tables. Banks 8-31: the 16x16 (from bank 8) and 12x12 (from bank 24)
+# fonts. The highest glyphs run past the card into its mirror at $20-$26, which
+# reads banks 0-6, so those are included; only bank 7 is never read as data.
+CARD_DATA_BANKS = tuple(range(0, 7)) + tuple(range(8, 32))
 BANK_BYTES = 8192
 CARD_DATA_SIZE = len(CARD_DATA_BANKS) * BANK_BYTES
 BIOS_SIZE = 262144

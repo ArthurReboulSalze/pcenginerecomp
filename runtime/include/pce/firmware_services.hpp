@@ -29,11 +29,14 @@ inline constexpr unsigned firmware_service_count=45;
 // as data, so a run needs the BIOS only at build time. Bank 0 holds the
 // interrupt vectors and the small tables (pad masks $E51D, the ex_getfnt row
 // table $F297, ex_colorcmd's read stub $E5F0, the version bytes $FEDB); bank 2
-// the PSG driver's tables; banks 8-31 the 16x16 and 12x12 fonts. The asset is
-// these banks in this order, extracted from the player's own BIOS
-// (pcerecomp.card_data); no card byte is part of the toolkit.
-inline constexpr std::array<std::uint8_t,26> card_data_banks{
-    0,2,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
+// the PSG driver's tables; banks 8-31 the 16x16 (from bank 8) and 12x12 (from
+// bank 24) fonts. The highest glyphs run past the 256 KiB card into its mirror
+// at banks $20-$26, which reads banks 0-6, so those are included too; only
+// bank 7 is never read as data. The asset is these banks in this order,
+// extracted from the player's own BIOS (pcerecomp.card_data); no card byte is
+// part of the toolkit.
+inline constexpr std::array<std::uint8_t,31> card_data_banks{
+    0,1,2,3,4,5,6,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31};
 inline constexpr std::size_t card_data_size=card_data_banks.size()*8192;
 // Maps card data in place of the BIOS: the listed banks as card ROM, every
 // other card bank unmapped, and card code refused (Bus::card_data_only).

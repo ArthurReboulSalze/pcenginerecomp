@@ -191,8 +191,10 @@ vectors, a few bank-0 tables (pad masks at `$E51D`, the `ex_getfnt` row table at
 `$F297`, `ex_colorcmd`'s read stub at `$E5F0`, the version bytes at `$FEDB`),
 the PSG driver's tables in bank 2, and the 16x16 and 12x12 fonts that
 `ex_getfnt` copies (banks 8-31; the 16x16 font starts at bank 8, the 12x12 at
-bank 24). Those 26 banks are the *card data*. Extract them from the player's
-own BIOS at build time:
+bank 24). The highest glyph indices (up to 6,252, measured on the real card)
+run past the 256 KiB card into its mirror at banks `$20-$26`, which reads card
+banks 0-6, so those are included as well. Those 31 banks (all but bank 7) are
+the *card data*. Extract them from the player's own BIOS at build time:
 
 ```
 python -m pcerecomp.card_data BIOS NEW_CARD_DATA
@@ -204,13 +206,39 @@ against (by SHA-256), never replaces an existing file, and prints the
 private, like the BIOS; the toolkit holds only the bank list.
 
 A payload sandbox may declare `[card_data]` in place of `[bios]`, with
-`[firmware_services]`. The host (`--card-data`) maps the 26 banks as card ROM
-and leaves banks 1 and 3-7 unmapped, and it refuses to execute any code in the
-card banks `$00-$1F`: a routine without a replacement stops with
-`System Card code at $XXXX has no replacement`, never runs from the data.
-Verification (`--firmware-verify`) still needs the real card. A System Card
-reset boot needs the BIOS; a post-boot checkpoint in place of the card is the
-next step.
+`[firmware_services]`. The host (`--card-data`) maps the 31 banks as card ROM
+and leaves bank 7 (and, with a System Card profile, its mirrors) unmapped, and
+it refuses to execute any code in the card or its mirrors: a routine without a
+replacement stops with `System Card code at $XXXX has no replacement`, never
+runs from the data. Verification (`--firmware-verify`) still needs the real
+card.
+
+### Boot state: a disc boot without the BIOS file
+
+A System Card reset boot runs the card's own boot code, so it needs the BIOS.
+Instead, capture the machine once, at build time, as the real card hands over
+to the game, and start every later run from there on card data:
+
+1. **Capture**: `prepare_launch(..., boot_state_out=NEW_FILE)` (host
+   `--boot-state-out`) on a Super System Card reset boot with its BIOS. At the
+   first instruction fetched from outside the card (and its mirrors) and work
+   RAM, where the card runs its own stubs, the host writes the boot state and
+   stops with `stop = "boot_state"`. The file holds the machine's CORE with
+   every ROM bank zeroed (no card byte), the BIOS digest, the digest of the card
+   data that BIOS gives, the disc digest, and the capture PC, MPRs and ticks,
+   followed by a SHA-256 of the whole file. It is never overwritten.
+2. **Run**: a consumer declares `[boot] mode = "card-data-boot"`, `profile =
+   "super"`, with `[boot_state]`, `[card_data]` and `[firmware_services]`, and
+   no `[bios]`. The host (`--card-data-boot BOOT_STATE CARD_DATA STEPS TICKS
+   TIER`) configures the Super System Card machine with the card data, checks
+   that the card data and disc are the ones the boot state was captured with,
+   and restores it. The restore validates every device and memory setting as an
+   ordinary checkpoint restore does, takes the ROM bytes and card-bank layout
+   from the card data, and refuses a file that stores ROM bytes.
+
+Declared native boot sources, source sets and BRAM persistence still assume a
+System Card reset boot and refuse a card-data boot explicitly; the consumer
+moving to a card-data boot is what settles them.
 
 Evidence: every private probe driver ran twice in replace mode, with the BIOS
 and with the card data. The seven that use only replaced routines end in
@@ -218,10 +246,9 @@ identical host state (up to 132,273 replaced calls and 80,775 interrupts taken
 inside them); the three that call a routine without a replacement (`bm_format`,
 `ad_write`, `cd_pause`) stop there with the explicit refusal.
 
-The highest glyph indices reach past the card's 256 KiB (banks 32-38 for the
-last 12x12 and 16x16 glyphs). The runtime maps no card there and reads zeros,
-with or without the BIOS; whether real hardware mirrors the card into those
-banks is an open fidelity question for those few glyphs.
+The card is mirrored through banks `$20-$7F`, so the highest glyphs read card
+banks 0-6 through the mirror; with card data those reads find the same bytes as
+with the BIOS (an authored-card test checks the mirror).
 
 ## Verifying against the real firmware
 

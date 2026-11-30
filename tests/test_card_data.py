@@ -30,7 +30,7 @@ class CardDataTests(unittest.TestCase):
         self.assertEqual(len(data), card_data.CARD_DATA_SIZE)
         self.assertEqual([data[i*card_data.BANK_BYTES] for i in range(len(card_data.CARD_DATA_BANKS))],
                          list(card_data.CARD_DATA_BANKS))
-        self.assertNotIn(1, data); self.assertNotIn(7, data)  # Code-only banks stay out.
+        self.assertNotIn(7, data)  # The one bank never read as data stays out.
 
     def test_only_the_verified_card_is_accepted(self):
         for bios, card in ((self.card[:-1], 'super-3.0'), (bytes(len(self.card)), 'super-3.0'), (self.card, 'standard-2.0')):

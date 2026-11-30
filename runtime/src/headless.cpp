@@ -17,6 +17,7 @@
 #include "pce/branch_search.hpp"
 #include "pce/title_adapter.hpp"
 #include "pce/firmware_services.hpp"
+#include "pce/boot_state.hpp"
 #include <algorithm>
 #include "sector_internal.hpp"
 #include <fstream>
@@ -200,7 +201,10 @@ int main(int argc, char** argv) {
     // Baseline developer sandbox: one contiguous payload, no implicit saves,
     // no implicit BIOS or hardware implementation. Optional desktop uses the
     // same loader/dispatcher and volatile state as this headless sandbox.
-    const bool system_card_boot=argc>1 && std::string(argv[1])=="--system-card-reset";
+    // --card-data-boot BOOT_STATE CARD_DATA STEPS TICKS TIER: a Super System Card
+    // machine whose card banks hold card data, started from a boot state (#129).
+    const bool card_boot=argc>1 && std::string(argv[1])=="--card-data-boot";
+    const bool system_card_boot=argc>1 && (std::string(argv[1])=="--system-card-reset" || card_boot);
     const bool hucard_boot=argc>1 && std::string(argv[1])=="--hucard-reset";
     const bool reset_boot=system_card_boot || hucard_boot;
     const int option_start=reset_boot ? 7:8;
@@ -231,7 +235,7 @@ int main(int argc, char** argv) {
         std::cerr << "Explicit additive continuation: --checkpoint-continuation REVIEWED_PERMIT --checkpoint-continuation-sha SHA256; startup checkpoint load only. --checkpoint-inspect on exposes host identity at paused startup.\n";
         std::cerr << "Reference execution: [--dev-reference on|off]; enabled paused TCP supports bounded reference_frames before first dispatch, retaining exact enabled checkpoint identity.\n";
         std::cerr << "HuCard boot: pce-headless --hucard-reset base|sf2|populous RAW_ROM MAX_STEPS MAX_TICKS native|hybrid [--rom-header none|copier512] [--rom-encoding linear|bit-reversed] [ordinary non-CD options]\n";
-        std::cerr << "System Card routine replacement: --firmware-services NAME[,NAME...] (Super System Card reset boot, or payload sandbox with --bios) [--firmware-verify NEW_PRIVATE_JSONL] runs the real routine and compares each call instead of replacing it. In a payload sandbox, --card-data EXTRACTED_BANKS replaces --bios: the card's data banks only, no card code (#129).\n";
+        std::cerr << "System Card routine replacement: --firmware-services NAME[,NAME...] (Super System Card reset boot, or payload sandbox with --bios) [--firmware-verify NEW_PRIVATE_JSONL] runs the real routine and compares each call instead of replacing it. In a payload sandbox, --card-data EXTRACTED_BANKS replaces --bios: the card's data banks only, no card code (#129). Boot state (#129): --boot-state-out NEW_FILE on a Super System Card reset captures the machine at the game's IPL handoff and stops; --card-data-boot BOOT_STATE CARD_DATA STEPS TICKS native|hybrid starts from it with card data instead of the BIOS (requires --firmware-services).\n";
         std::cerr << "Software data-access tracing: --bus-trace NEW_PRIVATE_JSONL --bus-trace-calls 1..10000 --bus-trace-events 1..60000 --bus-trace-context SHA256 --bus-trace-source SHA256 --bus-trace-revision GIT40; requires scalar span 1 and regenerated separate-v1 module.\n";
         return 2;
     }
@@ -301,15 +305,18 @@ int main(int argc, char** argv) {
         const char* cd_timing=nullptr;
         const char* cd_subchannel=nullptr;
         const char* input_path=nullptr;
-        const char* bios_path=system_card_boot ? argv[3]:nullptr;
-        const char* card_data_path=nullptr;
+        const char* bios_path=system_card_boot && !card_boot ? argv[3]:nullptr;
+        const char* card_data_path=card_boot ? argv[3]:nullptr;
+        const char* boot_state_path=card_boot ? argv[2]:nullptr;
+        const char* boot_state_out=nullptr;
         const char* cartridge_path=hucard_boot ? argv[3]:nullptr;
         const char* payload_path=reset_boot ? nullptr:argv[1];
         const char* rom_header=nullptr;
         const char* rom_encoding=nullptr;
         const char* arcade_card=nullptr;
         pce::SystemCardProfile system_card=pce::SystemCardProfile::none;
-        if(system_card_boot) {
+        if(card_boot) system_card=pce::SystemCardProfile::super;
+        else if(system_card_boot) {
             const std::string selected=argv[2];
             if(selected=="standard") system_card=pce::SystemCardProfile::standard;
             else if(selected=="super") system_card=pce::SystemCardProfile::super;
@@ -408,6 +415,7 @@ int main(int argc, char** argv) {
             else if(name=="--input-script" && !input_path) input_path=argv[option+1];
             else if(name=="--bios" && !bios_path) bios_path=argv[option+1];
             else if(name=="--card-data" && !card_data_path) card_data_path=argv[option+1];
+            else if(name=="--boot-state-out" && !boot_state_out) boot_state_out=argv[option+1];
             else if(name=="--bram" && !bram_path) bram_path=argv[option+1];
             else if(name=="--bram-out" && !bram_out_path) bram_out_path=argv[option+1];
             else if(name=="--toc" && !toc_path) toc_path=argv[option+1];
@@ -827,6 +835,7 @@ int main(int argc, char** argv) {
             if(output_mode=="continuous")bus.enable_continuous_video();else bus.enable_video();
             bus.enable_interrupts();bus.enable_psg();
         }
+        std::string boot_card_data_sha256;  // For --boot-state-out: the card data this BIOS gives.
         if(bios_path) {
             std::ifstream firmware(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(bios_path))),std::ios::binary|std::ios::ate);
             if(!firmware) throw pce::Fault("cannot open System Card ROM");
@@ -834,6 +843,7 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> rom(262144);
             firmware.seekg(0); firmware.read(reinterpret_cast<char*>(rom.data()),static_cast<std::streamsize>(rom.size()));
             if(!firmware) throw pce::Fault("short System Card ROM read");
+            if(boot_state_out) boot_card_data_sha256=pce::card_data_sha256(rom);
             if(system_card_boot) {
                 bus.configure_system_card(system_card,rom);
                 if(arcade_card) bus.configure_arcade_card_duo();
@@ -855,6 +865,10 @@ int main(int argc, char** argv) {
             std::vector<std::uint8_t> data(static_cast<std::size_t>(file.tellg()));
             file.seekg(0);file.read(reinterpret_cast<char*>(data.data()),static_cast<std::streamsize>(data.size()));
             if(!file) throw pce::Fault("short card data read");
+            if(card_boot) {  // The card's machine; its banks then take the card data.
+                std::vector<std::uint8_t> absent(262144,0);
+                bus.configure_system_card(system_card,absent);
+            }
             pce::load_card_data(bus,data);
             bus.enable_cd_transport();
             if(output_mode=="continuous") bus.enable_continuous_video(); else bus.enable_video();
@@ -907,7 +921,15 @@ int main(int argc, char** argv) {
                 bus.joypad.set_type(slot,buttons); bus.joypad.set_pressed(slot,pressed[slot]);
             }
         }
-        if(reset_boot) bus.power_on_cpu(s);
+        if(card_boot) {
+            const auto boot=pce::read_boot_state(boot_state_path);
+            if(boot.header.card_data_sha256!=pce::image_sha256(card_data_path))
+                throw pce::Fault("card data is not the one this boot state's BIOS gives");
+            if(boot.header.disc_sha256!=(disc_path ? pce::image_sha256(disc_path):std::string()))
+                throw pce::Fault("disc is not the one this boot state booted");
+            bus.set_recorder_profile(pce::RecorderProfile::hardware);  // Before the restored clocks run.
+            pce::restore_boot_state(bus,s,boot.core);
+        } else if(reset_boot) bus.power_on_cpu(s);
         else {
             for(unsigned bank=0x80; bank<=0x87; ++bank) bus.kind[bank]=pce::BankKind::ram;
             bus.kind[0xF8]=pce::BankKind::ram; bus.kind[0xFF]=pce::BankKind::io;
@@ -920,7 +942,7 @@ int main(int argc, char** argv) {
         const auto initial_cpu=s;
         auto boot_json=[&] {
             std::ostringstream json;
-            json<<"{\"mode\":\""<<(hucard_boot ? "hucard-reset":system_card_boot ? "system-card-reset":"snapshot")<<'"';
+            json<<"{\"mode\":\""<<(hucard_boot ? "hucard-reset":card_boot ? "card-data-boot":system_card_boot ? "system-card-reset":"snapshot")<<'"';
             if(reset_boot) {
                 json<<",\"profile\":\""<<(hucard_boot ? hucard_name:system_card==pce::SystemCardProfile::super ? "super":"standard")
                     <<"\",\"initialization\":\"gear-deterministic-zero-v1\",\"vector_physical\":8190"
@@ -949,7 +971,7 @@ int main(int argc, char** argv) {
                 <<",\"rom_bytes\":"<<hucard_rom_bytes
                 <<",\"ram_bytes\":"<<(hucard_profile==pce::HuCardProfile::populous ? 32768:0)<<'}';
         };
-        bus.set_recorder_profile(legacy_recorder?pce::RecorderProfile::pcehawk_2_3_1:pce::RecorderProfile::hardware);
+        if(!card_boot)bus.set_recorder_profile(legacy_recorder?pce::RecorderProfile::pcehawk_2_3_1:pce::RecorderProfile::hardware);
         pce::FirmwareServices firmware;
         if(firmware_services_arg) {
             std::string_view list(firmware_services_arg);
@@ -971,8 +993,10 @@ int main(int argc, char** argv) {
                 throw pce::Fault("firmware services exclude historical recorder profiles, title adapters, bus traces, disc-origin discovery and branch evaluation");
         }
         if(firmware_verify_path && !firmware.any())throw pce::Fault("--firmware-verify requires --firmware-services");
-        if(card_data_path && (!firmware.any() || firmware_verify_path || system_card_boot || hucard_boot || bios_path))
-            throw pce::Fault("--card-data replaces --bios in a payload sandbox and requires --firmware-services (no --firmware-verify: there is no card to compare)");
+        if(card_data_path && (!firmware.any() || firmware_verify_path || (system_card_boot && !card_boot) || hucard_boot || bios_path))
+            throw pce::Fault("card data replaces --bios in a payload sandbox or a --card-data-boot and requires --firmware-services (no --firmware-verify: there is no card to compare)");
+        if(boot_state_out && (card_boot || !system_card_boot || system_card!=pce::SystemCardProfile::super || !bios_path))
+            throw pce::Fault("--boot-state-out captures a Super System Card reset boot with its BIOS");
         std::unique_ptr<FirmwareVerifyFile> firmware_log;
         std::unique_ptr<pce::FirmwareVerifier> firmware_verifier;
         if(firmware_verify_path) {
@@ -1180,7 +1204,7 @@ int main(int argc, char** argv) {
             disc_origin=std::make_unique<pce::DiscOrigin>();
             disc_origin->attach(bus,s);
         }
-        bool host_quit=false,wall_expired=false;
+        bool host_quit=false,wall_expired=false,boot_state_written=false;
         std::uint64_t next_poll=0;
 #ifdef PCE_DESKTOP
         pce::DesktopHost host({
@@ -1958,6 +1982,20 @@ int main(int argc, char** argv) {
                 }
                 if(host_quit || wall_expired) return false;
                 apply_script(s.ticks);
+                // The game's IPL handoff: the first instruction from outside the
+                // card's ROM and work RAM (where its own stubs run).
+                if(boot_state_out && !boot_state_written) {
+                    const auto bank=pce::Bus::physical(s,s.pc)>>13;
+                    if(bank>=0x20 && !(bank>=0xF8 && bank<=0xFB)) {
+                        pce::BootStateHeader header;
+                        header.bios_sha256=pce::image_sha256(bios_path);header.card_data_sha256=boot_card_data_sha256;
+                        header.disc_sha256=disc_path ? pce::image_sha256(disc_path):std::string();
+                        header.pc=s.pc;header.mpr=s.mpr;header.ticks=s.ticks;
+                        pce::write_boot_state(boot_state_out,header,pce::encode_boot_state(bus,s));
+                        boot_state_written=true;
+                        return false;
+                    }
+                }
                 if(code_capture && (!capture_start_frame || bus.vdc.video.sequence()>=observation_start)) {
                     if(!capture_started) {
                         capture_started=true;capture_actual_frame=bus.vdc.video.sequence();capture_actual_ticks=s.ticks;
@@ -2094,6 +2132,7 @@ int main(int argc, char** argv) {
         const char* stop=diagnostic.empty() ? (status==pce::Exit::executed ? "step_limit":pce::exit_name(status)):"bus_fault";
         if(host_quit) stop=dev && dev->quit_requested() ? "dev_quit":"window_closed";
         else if(wall_expired) stop="wall_limit";
+        else if(boot_state_written) stop="boot_state";
         report << "\"scope\":\"" << (checkpoint_resumed ? "Developer checkpoint continuation; imported prefix is not new execution":hucard_boot ?
             (hucard_profile==pce::HuCardProfile::base ?
             "Base HuCard reset-vector boot; deterministic reference initialization; not hardware power-on certification":

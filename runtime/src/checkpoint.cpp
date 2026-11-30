@@ -176,9 +176,23 @@ void validate(const Bus& b,const Cpu& c) {
                                                "checkpoint CPU/CD source sample clock mismatch");
     checkpoint::validate_audio(b);
 }
-void validate_configuration(const Bus& b,const Bus& configured) {
-    require(b.kind==configured.kind && b.work_ram_mirrors==configured.work_ram_mirrors &&
-            b.system_card==configured.system_card && b.system_card_powered==configured.system_card_powered &&
+void validate_configuration(const Bus& b,const Bus& configured,bool boot_state=false) {
+    // A boot state was taken on the real card: its card banks are all ROM, where
+    // card data leaves the banks it does not hold unmapped, and the card had
+    // been powered on, where the configured machine has not run.
+    bool kinds=b.kind==configured.kind;
+    if(boot_state && !kinds) {
+        kinds=true;
+        for(unsigned bank=0;bank<256;++bank) {
+            const bool card_gap=bank<0x80 && configured.card_data_only &&
+                                b.kind[bank]==BankKind::rom && configured.kind[bank]==BankKind::unmapped;
+            kinds=kinds && (b.kind[bank]==configured.kind[bank] || card_gap);
+        }
+    }
+    const bool powered=b.system_card_powered==configured.system_card_powered ||
+                       (boot_state && b.system_card_powered && !configured.system_card_powered);
+    require(kinds && b.work_ram_mirrors==configured.work_ram_mirrors &&
+            b.system_card==configured.system_card && powered &&
             b.hucard==configured.hucard && b.hucard_powered==configured.hucard_powered &&
             b.hucard_rom_bytes==configured.hucard_rom_bytes && b.hucard_profile==configured.hucard_profile &&
             b.hucard_banks==configured.hucard_banks &&
@@ -197,8 +211,9 @@ void validate_configuration(const Bus& b,const Bus& configured) {
         if(b.kind[bank]!=BankKind::rom)continue;
         for(unsigned offset=0;offset<8192;++offset) {
             const auto address=bank*8192+offset;
-            require((*b.bytes)[b.backing_address(address)]==(*configured.bytes)[configured.backing_address(address)],
-                    "checkpoint immutable ROM mismatch");
+            if(boot_state)require((*b.bytes)[b.backing_address(address)]==0,"boot state stores ROM bytes");
+            else require((*b.bytes)[b.backing_address(address)]==(*configured.bytes)[configured.backing_address(address)],
+                         "checkpoint immutable ROM mismatch");
         }
     }
     checkpoint::validate_audio_configuration(b,configured);
@@ -222,7 +237,8 @@ std::vector<std::uint8_t> encode_checkpoint(const Bus& bus,const Cpu& cpu) {
     if(version==3)writer(std::uint32_t(1),bus.vdc.recorder_display_start,bus.vdc.recorder_dma_requested);
     return std::move(writer.data);
 }
-std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_t> bytes,const Bus& configured) {
+namespace {
+std::unique_ptr<MachineCheckpoint> decode(std::span<const std::uint8_t> bytes,const Bus& configured,bool boot_state) {
     try {
         checkpoint::Reader reader(bytes);
         std::array<std::uint8_t,8> found{};std::uint32_t version=0;
@@ -254,13 +270,46 @@ std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_
                     "checkpoint invalid recorder profile/latch/DMA request");
         }
         reader.finish();
-        validate(result->bus,result->cpu);validate_configuration(result->bus,configured);
+        validate(result->bus,result->cpu);validate_configuration(result->bus,configured,boot_state);
         return result;
     } catch(const checkpoint::ArchiveError& error) { throw Fault(error.what()); }
+}
+}
+std::unique_ptr<MachineCheckpoint> decode_checkpoint(std::span<const std::uint8_t> bytes,const Bus& configured) {
+    return decode(bytes,configured,false);
 }
 void restore_checkpoint(Bus& bus,Cpu& cpu,std::span<const std::uint8_t> bytes) {
     static_assert(std::is_nothrow_move_assignable_v<Bus> && std::is_nothrow_move_assignable_v<Cpu>);
     auto decoded=decode_checkpoint(bytes,bus);
+    bus=std::move(decoded->bus);cpu=std::move(decoded->cpu);
+}
+std::vector<std::uint8_t> encode_boot_state(Bus& bus,const Cpu& cpu) {
+    // Mirrored ROM banks share backing: save and zero each backing region once,
+    // or a mirror would save the zeros and put them back over the ROM.
+    std::vector<std::uint8_t> saved;
+    std::vector<std::uint32_t> bases;
+    for(unsigned bank=0;bank<256;++bank) if(bus.kind[bank]==BankKind::rom) {
+        const auto base=bus.backing_address(bank<<13);
+        if(std::find(bases.begin(),bases.end(),base)!=bases.end())continue;
+        bases.push_back(base);
+        saved.insert(saved.end(),bus.bytes->begin()+base,bus.bytes->begin()+base+8192);
+        std::fill_n(bus.bytes->begin()+base,8192,std::uint8_t(0));
+    }
+    const auto put_back=[&] {
+        for(std::size_t i=0;i<bases.size();++i)std::copy_n(saved.begin()+i*8192,8192,bus.bytes->begin()+bases[i]);
+    };
+    try {auto core=encode_checkpoint(bus,cpu);put_back();return core;}
+    catch(...) {put_back();throw;}
+}
+void restore_boot_state(Bus& bus,Cpu& cpu,std::span<const std::uint8_t> bytes) {
+    static_assert(std::is_nothrow_move_assignable_v<Bus> && std::is_nothrow_move_assignable_v<Cpu>);
+    auto decoded=decode(bytes,bus,true);
+    auto& b=decoded->bus;
+    for(unsigned bank=0;bank<256;++bank) {
+        if(bank<0x80)b.kind[bank]=bus.kind[bank];  // The card and its mirrors, as the card data maps them.
+        if(b.kind[bank]==BankKind::rom)
+            std::copy_n(bus.bytes->begin()+bus.backing_address(bank<<13),8192,b.bytes->begin()+b.backing_address(bank<<13));
+    }
     bus=std::move(decoded->bus);cpu=std::move(decoded->cpu);
 }
 } // namespace pce

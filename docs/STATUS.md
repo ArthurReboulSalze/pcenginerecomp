@@ -157,15 +157,23 @@ player's own BIOS at build time. 48 driver calls (Shift-JIS digits, Latin, the i
 and kanji in both byte orders and both sizes, plus invalid codes) all
 matched call by call, and replace mode ends in the identical host state.
 
-Card data (#129): the 26 card banks the replacements still read as data
+Card data (#129): the 31 card banks the replacements still read as data
 (vectors and small tables in bank 0, the PSG tables in bank 2, the fonts in
-banks 8-31) are extracted from the player's own BIOS at build time by
+banks 8-31, and banks 0-6 again for the highest glyphs, which the card's mirror
+at `$20-$26` reads) are extracted from the player's own BIOS at build time by
 `python -m pcerecomp.card_data`, and a payload sandbox can run on them with no
 BIOS file, refusing any card code without a replacement. Every private probe
 driver that uses only replaced routines ends in the identical host state with
 the card data as with the BIOS (seven drivers, up to 132,273 replaced calls);
-the three that call an unreplaced routine stop there explicitly. Next: a
-post-boot checkpoint in place of the card for a disc boot.
+the three that call an unreplaced routine stop there explicitly.
+
+Boot state: a Super System Card reset with the BIOS captures the machine at the
+game's IPL handoff (`--boot-state-out`, no card bytes stored), and a
+`card-data-boot` consumer starts every run from it on card data with no BIOS
+file. On an authored card, the run from the boot state ends in the same CPU
+state at the same tick as the card's own run; other card data, a damaged file
+and an existing output are refused. The Ys III consumer's descriptor is the
+first real card-data boot.
 
 ## Native Ninja Spirit TAS replay under the recorder profile
 

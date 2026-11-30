@@ -98,6 +98,35 @@ class FirmwareServiceAdmissionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.verify()
 
+    def test_boot_state_is_captured_from_a_super_reset_and_starts_a_card_data_boot(self):
+        capture = project.command_for(self.verify(), Path('runner'), boot_state_out=self.root/'boot.pceboot')
+        self.assertEqual(capture[capture.index('--boot-state-out')+1], str((self.root/'boot.pceboot').resolve()))
+        self.descriptor.write_text(self.fixture.reset_descriptor('standard') + SECTION.replace('ma_mul8u', 'ex_getver'))
+        with self.assertRaises(ValueError):  # Not the Super card.
+            self.verify()
+        boot_state, data = self.root/'boot.pceboot', self.root/'card-data.bin'
+        boot_state.write_bytes(b'authored stand-in')
+        data.write_bytes(bytes(card_data.CARD_DATA_SIZE))
+        assets = (f'\n[boot_state]\npath = "boot.pceboot"\nsha256 = "{project.sha256(boot_state)}"\n'
+                  f'\n[card_data]\npath = "card-data.bin"\nsha256 = "{project.sha256(data)}"\n')
+        prefix, bios = self.plain.split('\n[bios]\n', 1)
+        card_boot = prefix.replace('mode = "system-card-reset"', 'mode = "card-data-boot"') + assets + SECTION
+        self.descriptor.write_text(card_boot)
+        command = project.command_for(self.verify(), Path('runner'))
+        self.assertEqual(command[1:4], ['--card-data-boot', str(boot_state.resolve()), str(data.resolve())])
+        self.assertNotIn('--card-data', command[4:]); self.assertNotIn('--boot-state', command[4:])
+        with self.assertRaises(ValueError):  # A card-data boot has no BIOS to capture from.
+            project.command_for(self.verify(), Path('runner'), boot_state_out=self.root/'again.pceboot')
+        for text in (card_boot.replace('profile = "super"', 'profile = "standard"'),
+                     card_boot.replace(SECTION, ''),                                   # no services
+                     card_boot.split('\n[boot_state]\n')[0] + '\n[card_data]\n' + card_boot.split('\n[card_data]\n')[1],
+                     card_boot + '\n[bios]\n' + bios,                                 # BIOS as well
+                     self.declared + assets.split('\n[card_data]\n')[0]):             # boot_state on a reset boot
+            with self.subTest(text=text[-120:]):
+                self.descriptor.write_text(text)
+                with self.assertRaises(ValueError):
+                    self.verify()
+
     def test_services_exclude_observers_that_assume_unreplaced_execution(self):
         declared = self.verify()
         for options in (dict(disc_origin=True), dict(bus_trace=self.root/'trace.jsonl')):

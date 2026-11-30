@@ -6104,13 +6104,17 @@ std::string difference(const FirmwareComparison& c) {
 } // namespace
 
 void load_card_data(Bus& bus,const std::vector<std::uint8_t>& data) {
-    if(data.size()!=card_data_size)throw Fault("card data must be the 26 extracted Super System Card banks (212,992 bytes)");
-    for(unsigned bank=0;bank<0x20;++bank)bus.kind[bank]=BankKind::unmapped;
-    for(std::size_t i=0;i<card_data_banks.size();++i) {
-        const unsigned bank=card_data_banks[i];
-        bus.kind[bank]=BankKind::rom;
-        bus.load(bank<<13,data.data()+i*8192,8192);
-    }
+    if(data.size()!=card_data_size)throw Fault("card data must be the 31 extracted Super System Card banks (253,952 bytes)");
+    const auto held=[](unsigned bank) {
+        return std::find(card_data_banks.begin(),card_data_banks.end(),bank&0x1F)!=card_data_banks.end();
+    };
+    // The card and, with a System Card profile, its mirrors at $20-$7F: a bank
+    // whose card bank is not in the card data is unmapped, so reading it stops.
+    const unsigned card_end=bus.system_card!=SystemCardProfile::none ? 0x80:0x20;
+    for(unsigned bank=0;bank<card_end;++bank)
+        if(bank<0x20 || bus.kind[bank]==BankKind::rom)bus.kind[bank]=held(bank) ? BankKind::rom:BankKind::unmapped;
+    for(std::size_t i=0;i<card_data_banks.size();++i)
+        bus.load(unsigned(card_data_banks[i])<<13,data.data()+i*8192,8192);
     bus.card_data_only=true;
 }
 const FirmwareServiceInfo& firmware_service_info(FirmwareService service) {

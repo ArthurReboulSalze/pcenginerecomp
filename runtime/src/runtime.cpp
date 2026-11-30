@@ -751,7 +751,7 @@ Exit step(Bus& bus, Cpu& s, std::uint64_t deadline, ExecutionPolicy policy) {
         bus.firmware->replace(*service,bus,s);
         return Exit::executed;
     }
-    if(bus.card_data_only && (Bus::physical(s,s.pc)>>13)<0x20) {
+    if(bus.card_data_only && (Bus::physical(s,s.pc)>>13)<0x80 && bus.kind[Bus::physical(s,s.pc)>>13]==BankKind::rom) {
         char where[8];std::snprintf(where,sizeof where,"$%04X",s.pc);
         throw Fault(std::string("System Card code at ")+where+" has no replacement; this run has the card's data, not the BIOS");
     }

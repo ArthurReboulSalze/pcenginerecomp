@@ -2,6 +2,10 @@
 #include "pce/checkpoint.hpp"
 #include "pce/firmware_services.hpp"
 #include "pce/sector.hpp"
+#include "pce/boot_state.hpp"
+#include <filesystem>
+#include <fstream>
+#include <random>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -223,6 +227,63 @@ struct AuthoredDisc final:pce::SectorProvider {
         pce::Sector sector{};for(unsigned i=0;i<sector.size();++i)sector[i]=byte(lba,i);return sector;
     }
 };
+// Boot state (#129): a machine booted on an authored 256 KiB card is encoded
+// with its ROM zeroed, restored onto card data derived from that card, and
+// carries on with the same CPU, RAM and devices; the file binds both digests.
+void boot_state_cycle() {
+    std::vector<std::uint8_t> rom(262144);
+    for(std::size_t i=0;i<rom.size();++i)rom[i]=static_cast<std::uint8_t>(i*7+i/8192+1);  // Never zero.
+    std::vector<std::uint8_t> data;
+    for(const auto bank:pce::card_data_banks)data.insert(data.end(),rom.begin()+bank*8192,rom.begin()+(bank+1)*8192);
+    const auto machine_on=[](const std::vector<std::uint8_t>& image) {
+        auto bus=std::make_unique<pce::Bus>();bus->configure_system_card(pce::SystemCardProfile::super,image);
+        bus->enable_interrupts();bus->enable_joypad(true,true);return bus;
+    };
+    auto booted=machine_on(rom);pce::Cpu s;booted->power_on_cpu(s);
+    s.pc=0x4000;s.a=0x12;s.x=0x34;s.mpr[2]=0x80;s.p=pce::I;
+    for(unsigned i=0;i<256;++i)(*booted->bytes)[0x100000+i]=static_cast<std::uint8_t>(0xA5^i);  // Game RAM, bank $80.
+    const auto core=pce::encode_boot_state(*booted,s);
+    require((*booted->bytes)[0x1EDB]==rom[0x1EDB] && (*booted->bytes)[0x3FFFF]==rom[0x3FFFF],
+            "encoding the boot state did not put the card ROM back");
+    refused([&]{pce::Cpu t;pce::restore_checkpoint(*machine_on(rom),t,core);},
+            "a boot state restored as an ordinary checkpoint");  // Its ROM is zero: no card bytes stored.
+    auto card=machine_on(std::vector<std::uint8_t>(262144,0));pce::load_card_data(*card,data);
+    pce::Cpu t;pce::restore_boot_state(*card,t,core);
+    require(t.pc==0x4000 && t.a==0x12 && t.x==0x34 && t.mpr[2]==0x80 && t.ticks==s.ticks,"boot state CPU differs");
+    for(unsigned i=0;i<256;++i)require((*card->bytes)[0x100000+i]==(0xA5^i),"boot state RAM differs");
+    require(card->card_data_only && card->system_card_powered && card->kind[7]==pce::BankKind::unmapped &&
+            card->kind[0x27]==pce::BankKind::unmapped && card->kind[0x21]==pce::BankKind::rom &&
+            (*card->bytes)[card->backing_address(0x40000+0x1EDB)]==rom[0x1EDB] &&  // The mirror reads the card data.
+            card->kind[0]==pce::BankKind::rom && (*card->bytes)[0x1EDB]==rom[0x1EDB] && (*card->bytes)[0x3E000]==rom[0x3E000],
+            "card data layout or bytes lost in the restore");
+    // An ordinary checkpoint stores the ROM: refused as a boot state.
+    refused([&]{auto other=machine_on(std::vector<std::uint8_t>(262144,0));pce::load_card_data(*other,data);pce::Cpu u;
+                pce::restore_boot_state(*other,u,pce::encode_checkpoint(*booted,s));},"a checkpoint with ROM bytes accepted as a boot state");
+    // A different device profile is refused.
+    refused([&]{auto other=std::make_unique<pce::Bus>();other->configure_system_card(pce::SystemCardProfile::super,std::vector<std::uint8_t>(262144,0));
+                other->enable_interrupts();pce::load_card_data(*other,data);pce::Cpu u;pce::restore_boot_state(*other,u,core);},
+            "a boot state restored onto another device profile");
+    // The file: digests, round trip, damage and an existing name.
+    const auto dir=std::filesystem::temp_directory_path()/("pce-boot-state-"+std::to_string(std::random_device{}()));
+    std::filesystem::create_directories(dir);
+    const auto path=(dir/"boot.pceboot").string();
+    pce::BootStateHeader header;header.bios_sha256=std::string(64,'b');header.card_data_sha256=pce::card_data_sha256(rom);
+    header.pc=s.pc;header.mpr=s.mpr;header.ticks=s.ticks;
+    pce::write_boot_state(path,header,core);
+    {
+        std::ofstream file((dir/"data.bin"),std::ios::binary);file.write(reinterpret_cast<const char*>(data.data()),std::streamsize(data.size()));
+    }
+    require(header.card_data_sha256==pce::image_sha256((dir/"data.bin").string()),"card-data digest is not the extracted banks'");
+    const auto read=pce::read_boot_state(path);
+    require(read.core==core && read.header.pc==0x4000 && read.header.card_data_sha256==header.card_data_sha256 &&
+            read.header.disc_sha256.empty() && read.header.ticks==s.ticks,"boot state file round trip differs");
+    refused([&]{pce::write_boot_state(path,header,core);},"an existing boot state was replaced");
+    {
+        std::fstream file(path,std::ios::binary|std::ios::in|std::ios::out);file.seekp(40);file.put('\x7F');
+    }
+    refused([&]{pce::read_boot_state(path);},"a damaged boot state was read");
+    std::filesystem::remove_all(dir);
+}
 // Card data (#129) in place of the BIOS, from an authored stand-in: the listed
 // banks are card ROM (ex_getver reads its version bytes from bank 0), every
 // other card bank is unmapped, card code without a replacement stops, and a
@@ -236,7 +297,7 @@ void card_data_only() {
     }
     auto bus=std::make_unique<pce::Bus>();auto& b=*bus;pce::load_card_data(b,data);
     require(b.card_data_only && b.kind[0]==pce::BankKind::rom && b.kind[2]==pce::BankKind::rom &&
-            b.kind[1]==pce::BankKind::unmapped && b.kind[7]==pce::BankKind::unmapped && b.kind[31]==pce::BankKind::rom,
+            b.kind[1]==pce::BankKind::rom && b.kind[7]==pce::BankKind::unmapped && b.kind[31]==pce::BankKind::rom,
             "card data banks mapped wrongly");
     b.kind[0xF8]=pce::BankKind::ram;b.kind[3]=pce::BankKind::rom;
     auto services=all();
@@ -248,7 +309,7 @@ void card_data_only() {
     try {pce::step(b,code,forever,pce::ExecutionPolicy::hybrid);}
     catch(const pce::Fault& fault) {stopped=std::string(fault.what()).find("has no replacement")!=std::string::npos;}
     require(stopped,"card code without a replacement ran on card data");
-    pce::Cpu absent=called(0x4000);absent.mpr[2]=0x01;  // Card bank 1 is not part of the card data.
+    pce::Cpu absent=called(0x4000);absent.mpr[2]=0x07;  // Card bank 7 is not part of the card data.
     refused([&]{b.read(absent,0x4000);},"an absent card bank was readable");
     const auto saved=pce::encode_checkpoint(b,r.exit);
     pce::Cpu restored=r.exit;pce::restore_checkpoint(b,restored,saved);
@@ -694,7 +755,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();card_data_only();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();psg_dispatch();getfnt_rejects();card_data_only();boot_state_cycle();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

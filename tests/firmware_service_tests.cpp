@@ -223,6 +223,35 @@ struct AuthoredDisc final:pce::SectorProvider {
         pce::Sector sector{};for(unsigned i=0;i<sector.size();++i)sector[i]=byte(lba,i);return sector;
     }
 };
+// The card's timer handler ($E6CC): acknowledge, then (not re-entered, $E6 = 0)
+// CLI and, with the PSG driver off ($E7 != 0), clear $E6 and RTI. With $F5 bit 2
+// the game's own timer handler at ($2204) takes the whole interrupt instead: a
+// call out with no return, which the game ends by its own RTI.
+void timer_handler() {
+    for(const bool game_hook:{false,true}) {
+        auto bus=machine();auto& b=*bus;auto services=all();
+        b.kind[0xFF]=pce::BankKind::io;b.enable_interrupts();
+        const std::uint8_t vector[]={0xCC,0xE6};b.load(0x1FFA,vector,2);      // Timer -> $E6CC (authored).
+        const std::uint8_t spin[]={0x80,0xFE};b.load(0x1F1000,spin,2);         // $3000: BRA $3000
+        const std::uint8_t own[]={0xEE,0x00,0x31,0x8D,0x03,0x14,0x40};b.load(0x1F1010,own,7);  // INC $3100; ack; RTI
+        (*b.bytes)[0x1F00E7]=1;(*b.bytes)[0x1F0204]=0x10;(*b.bytes)[0x1F0205]=0x30;
+        if(game_hook)(*b.bytes)[0x1F00F5]=0x04;
+        pce::Cpu s;s.mpr={0xFF,0xF8,0,0,0,0,0x07,0};s.pc=0x3000;s.sp=0xF0;s.p=0;
+        b.write(s,0x0C00,0x01);b.write(s,0x0C01,0x01);b.write(s,0x1402,0x03);  // Timer only.
+        b.firmware=&services;
+        for(unsigned steps=0;s.irq_entries<3;++steps) {
+            require(steps<100000,"timer interrupts did not arrive");
+            require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"timer handler step failed");
+        }
+        while(s.pc!=0x3000)require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"timer handler step failed");
+        b.firmware=nullptr;
+        require(s.sp==0xF0 && !(s.p&pce::I) && ram(b,0x20E6)==0,"timer handler did not return to the interrupted code cleanly");
+        require(services.calls(pce::FirmwareService::irq_timer)==3,"timer handler entries were not replaced");
+        if(game_hook)require(services.called_out()==3 && ram(b,0x3100)==3 && services.suspensions().empty(),
+                             "the game's own timer handler did not take each interrupt");
+        else require(services.called_out()==0 && ram(b,0x3100)==0,"timer handler called out with the PSG driver off");
+    }
+}
 // ex_vsync waits with interrupts on for the frame counter $2241 to change. The
 // VBlank interrupt enters the card's VDC handler ($E889, replaced), which bumps
 // the counter, calls the game's VSync hook at $2208 (an authored RAM routine,
@@ -603,7 +632,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();timer_handler();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

@@ -131,8 +131,16 @@ way, waited 120 frames with `ex_vsync`, then 60 more by polling with the hooks
 off. All 100 top-level handler entries matched call by call (the rest ran nested
 inside `ex_vsync` calls). In replace mode all 300 handler entries ran as the
 replacement, 200 hook calls left and resumed, and the run ends in the identical
-final host state (frame counter 180, hook counts 120 and 80). The timer and CD
-interrupt handlers and the PSG driver are next.
+final host state (frame counter 180, hook counts 120 and 80). 
+
+The timer and CD handlers (`irq_timer`, `irq_cd`; 43 services, 1,597 card
+instructions) complete the card's interrupt handlers. Run on the CD/ADPCM driver
+with every interrupt source unmasked and the timer at reload 16, the real and
+replaced runs took 132,253 interrupts (VDC, timer and CD) and stop at the same
+tick in identical host state. 1,599 VDC handler entries matched call by call; the
+timer handler enables interrupts before calling the PSG driver, so its entries
+are nested-interrupted and covered by the end state. The PSG driver itself
+(card bank 2, reached by call-out) is the next milestone.
 
 ## Native Ninja Spirit TAS replay under the recorder profile
 

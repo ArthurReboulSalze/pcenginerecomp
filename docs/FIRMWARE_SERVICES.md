@@ -112,6 +112,8 @@ earlier buttons before the replacement runs.
 | `$E03F` | `ad_cplay` | Streams `_al:_ah:_bl` sectors from `_cl:_ch:_dl` at rate `_dh`: the first 32 through `ad_trans`, then playback, continued by the card's interrupt handler. Resumable |
 | `$E07B` | `ex_vsync` | `CLI`, VBlank IRQ on, then waits for the frame counter `$2241` to change. Resumable |
 | `$E889` | `irq_vdc` | The card's VDC interrupt handler (vector `$FFF8`): VBlank (frame counter, CR/scroll, colour command, joypads, the game's VSync hook) and raster (scroll, the game's raster hook), ended by `RTI`. Resumable; calls out to game hooks |
+| `$E6CC` | `irq_timer` | The card's timer handler (vector `$FFFA`): acknowledge, then once at a time `CLI` and the PSG driver when `$E7` = 0; `$F5` bit 2 hands the interrupt to the game at `($2204)`. Resumable |
+| `$E74F` | `irq_cd` | The card's CD/ADPCM handler (vector `$FFF6`): drive and ADPCM interrupt sources for the CD routines' transfers and `ad_cplay` streaming; `$F5` bit 0 hands it to the game at `($2200)`. Resumable |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements

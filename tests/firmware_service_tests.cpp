@@ -223,6 +223,33 @@ struct AuthoredDisc final:pce::SectorProvider {
         pce::Sector sector{};for(unsigned i=0;i<sector.size();++i)sector[i]=byte(lba,i);return sector;
     }
 };
+// ex_vsync waits with interrupts on for the frame counter $2241 to change. The
+// VBlank interrupt enters the card's VDC handler ($E889, replaced), which bumps
+// the counter, calls the game's VSync hook at $2208 (an authored RAM routine,
+// so the replacement calls out to it and resumes) and returns by RTI; ex_vsync
+// then resumes from its suspension and returns.
+void vsync_and_vdc_handler() {
+    auto bus=machine();auto& b=*bus;auto services=all();
+    b.kind[0xFF]=pce::BankKind::io;b.enable_video();b.enable_interrupts();b.joypad.enabled=true;  // The handler reads the pads.
+    const std::uint8_t vector[]={0x89,0xE8};b.load(0x1FF8,vector,2);    // IRQ1 -> $E889 (authored).
+    const std::uint8_t hook[]={0xEE,0x00,0x31,0x60};b.load(0x1F1000,hook,4);  // INC $3100; RTS
+    (*b.bytes)[0x1F0208]=0x00;(*b.bytes)[0x1F0209]=0x30;(*b.bytes)[0x1F00F5]=0x10;  // Hook on.
+    auto s=called(0xE07B);caller(b,s);const auto entry_sp=s.sp;
+    b.write(s,0x1402,0x05);  // IRQ1 only.
+    b.firmware=&services;
+    unsigned steps=0;
+    while(s.pc!=0x4003) {
+        require(++steps<2000000,"ex_vsync never returned");
+        require(pce::step(b,s,forever,pce::ExecutionPolicy::hybrid)==pce::Exit::executed,"ex_vsync step failed");
+    }
+    b.firmware=nullptr;
+    require(s.sp==entry_sp+2 && ram(b,0x2241)==1 && ram(b,0x3100)==1,"one frame was not waited, or the hook did not run once");
+    require(services.calls(pce::FirmwareService::irq_vdc)==1 && services.calls(pce::FirmwareService::ex_vsync)==1,
+            "the VDC handler or ex_vsync did not run as replacements");
+    require(services.suspended()==1 && services.called_out()==1 && services.suspensions().empty(),
+            "the interrupt or the hook did not leave and resume the card exactly once");
+    require(!(s.p&pce::I) && (b.vdc.reg[5]&0x08),"ex_vsync left interrupts off or VBlank IRQ disabled");
+}
 // cd_base sets the base sectors without the drive in its LBA and BCD MSF forms
 // (the latter through card bank 1 and decimal arithmetic): MSF 00:02:20 is
 // LBA 20, as MSF counts the 150-sector lead-in. _cl bit 1 keeps the first base.
@@ -576,7 +603,7 @@ void verifier() {
 
 int main() {
     try {
-        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();restore_keeps_services();refusals();verifier();
+        display();getver();setvec();binbcd();mul8u();vdc_routines();sprite_routines();screen_mode();palette_command();div16u();joysns();backup_ram();cd_adpcm_status();resumable_ad_read();cd_read_sectors();cd_base_modes();vsync_and_vdc_handler();restore_keeps_services();refusals();verifier();
         std::cout<<"firmware service checks: "<<checks<<'\n';
         return 0;
     } catch(const std::exception& error) {

@@ -21,9 +21,9 @@ namespace pce {
 enum class FirmwareService : std::uint8_t {
     ex_getver, ex_setvec, ex_bgoff, ex_spron, ex_dspon, ex_dspoff, ex_binbcd, ma_mul8u,
     ex_scrsiz, ex_dotmod, ex_imode, ex_vmode, ex_hmode, ex_rcron, ex_rcroff, ex_irqon,
-    ex_setrcr, ex_setred, ex_setwrt, ex_sprdma, ex_satclr, ex_sprput, ex_scrmod, ex_colorcmd, ma_div16u, ex_joysns, bm_free, bm_read, bm_write, bm_files, cd_fade, ad_stop, ad_stat, ad_read, cd_read, ad_trans, ad_cplay, cd_base, cd_play,
+    ex_setrcr, ex_setred, ex_setwrt, ex_sprdma, ex_satclr, ex_sprput, ex_scrmod, ex_colorcmd, ma_div16u, ex_joysns, bm_free, bm_read, bm_write, bm_files, cd_fade, ad_stop, ad_stat, ad_read, cd_read, ad_trans, ad_cplay, cd_base, cd_play, ex_vsync, irq_vdc,
 };
-inline constexpr unsigned firmware_service_count=39;
+inline constexpr unsigned firmware_service_count=41;
 struct FirmwareServiceInfo { const char* name; std::uint16_t entry; };
 const FirmwareServiceInfo& firmware_service_info(FirmwareService);
 std::optional<FirmwareService> firmware_service_named(std::string_view);
@@ -70,13 +70,14 @@ public:
     const std::vector<FirmwareSuspension>& suspensions() const {return suspensions_;}
     void drop_suspensions(std::size_t keep) {if(suspensions_.size()>keep)suspensions_.resize(keep);}
     std::uint64_t suspended() const {return suspended_;}
+    std::uint64_t called_out() const {return called_out_;}
     std::string status_json() const;
 private:
     static unsigned index(FirmwareService service) {return static_cast<unsigned>(service);}
     std::array<bool,firmware_service_count> enabled_{};
     std::array<std::uint64_t,firmware_service_count> calls_{};
     std::vector<FirmwareSuspension> suspensions_;
-    std::uint64_t suspended_=0;
+    std::uint64_t suspended_=0, called_out_=0;
 };
 
 // Call-by-call comparison against the real System Card. begin() is called at an
@@ -87,7 +88,7 @@ private:
 // always continues on what the real firmware did.
 struct FirmwareComparison {
     FirmwareService service{};
-    std::string result; // matched, mismatched, interrupted, unreturned
+    std::string result; // matched, mismatched, interrupted, unreturned, called_out
     std::string difference;
     Cpu entry, real, replaced;
     std::vector<FirmwareAccess> real_accesses, replaced_accesses;
@@ -116,7 +117,7 @@ private:
     FirmwareServices& services_;
     std::uint64_t max_steps_=0, sequence_=0;
     std::optional<Active> active_;
-    std::array<std::array<std::uint64_t,4>,firmware_service_count> outcomes_{};
+    std::array<std::array<std::uint64_t,5>,firmware_service_count> outcomes_{};
 };
 std::string firmware_comparison_json(const FirmwareComparison&);
 }

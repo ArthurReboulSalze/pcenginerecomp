@@ -122,6 +122,18 @@ and `cd_play` by LBA and by track: all uninterrupted calls matched, and in
 replace mode 477 of the run's 1,452 VBlank interrupts were taken inside the
 replaced routines and resumed, ending in the identical final host state.
 
+`ex_vsync` and the card's VDC interrupt handler (`irq_vdc`, 41 services) start
+the interrupt-handler milestone. Resumable routines can now call out to code the
+table does not model (the game's VSync and raster hooks, or the card's PSG
+driver) and resume when it returns, and a handler ends by `RTI`. The private
+driver installed both hooks, turned on VBlank and raster interrupts the card's
+way, waited 120 frames with `ex_vsync`, then 60 more by polling with the hooks
+off. All 100 top-level handler entries matched call by call (the rest ran nested
+inside `ex_vsync` calls). In replace mode all 300 handler entries ran as the
+replacement, 200 hook calls left and resumed, and the run ends in the identical
+final host state (frame counter 180, hook counts 120 and 80). The timer and CD
+interrupt handlers and the PSG driver are next.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

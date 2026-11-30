@@ -48,7 +48,7 @@ interpreter's own instruction semantics:
 
 A replaced call is one *service retirement*. It advances `cycles` and `ticks`
 and the devices, then samples interrupts, but it is not a native or interpreted
-instruction step: `native_steps` and `interpreter_steps` do not move, and code
+instruction step: `native_steps`, `interpreter_steps` and `rti_steps` do not move, and code
 captures do not count it. The final report and the TCP `status` reply carry
 `firmware_services` with the number of calls of each service.
 
@@ -110,6 +110,8 @@ earlier buttons before the replacement runs.
 | `$E033` | `ad_trans` | `_al` sectors from `_cl:_ch:_dl` into ADPCM RAM at `_bx` (`_dh` nonzero continues at the current address); A = 4 while ADPCM is busy. Resumable |
 | `$E036` | `ad_read` | `_ax` bytes of ADPCM RAM at `_cx` to `_bx`: `_dh` = 0 CPU memory, `$FF` VRAM, 1-6 bank `_bl` mapped at MPR `_dh`; other `_dh` returns A = `$22`. Resumable |
 | `$E03F` | `ad_cplay` | Streams `_al:_ah:_bl` sectors from `_cl:_ch:_dl` at rate `_dh`: the first 32 through `ad_trans`, then playback, continued by the card's interrupt handler. Resumable |
+| `$E07B` | `ex_vsync` | `CLI`, VBlank IRQ on, then waits for the frame counter `$2241` to change. Resumable |
+| `$E889` | `irq_vdc` | The card's VDC interrupt handler (vector `$FFF8`): VBlank (frame counter, CR/scroll, colour command, joypads, the game's VSync hook) and raster (scroll, the game's raster hook), ended by `RTI`. Resumable; calls out to game hooks |
 | `$E0E4` | `ex_colorcmd` | The palette request at `$221F`: bit 0 clear writes, set reads, 16-colour sets between RAM (`$2220`/`$2222` background, `$2223`/`$2225` sprites) and the VCE through a TIA/TAI stub it builds at `$2286`; clears the request |
 
 Each VDC access also costs the HuC6280's one extra cycle, which the replacements
@@ -155,6 +157,15 @@ subroutine calls); when the handler's RTI returns to that PC with that SP, the
 replacement continues from the same instruction. The TCP `status` and the final
 report count `suspended` and `open_suspensions`.
 
+A call to code the table does not model *calls out*: the CPU goes to that
+code with the return address on the stack, and a suspension resumes the
+routine when it returns. That is how the VDC handler runs the game's hooks
+(`JMP ($2208)`, `($220A)`; `$2202` replaces the whole handler and returns by
+its own `RTI`), and how it reaches the card's PSG driver when `$E7` = 1 (real
+card code until the PSG milestone). The status and final report count
+`called_out`. An interrupt handler service (`irq_vdc`) is entered at its
+vector target and ends with `RTI`, which restores the flags including T.
+
 Suspensions are host state and are not serialized. After a checkpoint restore
 taken inside a handler, the RTI lands on the card PC and, with a BIOS present,
 the real routine finishes the call from identical machine state. The verifier
@@ -187,6 +198,7 @@ JSONL record with `result`:
 | `mismatched` | The first differing field in `difference`, with both access lists |
 | `interrupted` | The real routine took an interrupt; not comparable, not counted as verified |
 | `unreturned` | No return within the step bound (20,000,000 interpreted steps) |
+| `called_out` | The replacement handed control to a game hook or unmodeled code; not comparable |
 
 The final report's `firmware_services` carries the per-service counts. A
 consumer qualifies its service set on its own routes: a service is verified for

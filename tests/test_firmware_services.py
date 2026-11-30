@@ -26,7 +26,7 @@ class FirmwareServiceAdmissionTests(unittest.TestCase):
     def test_python_names_follow_the_runtime_table_order(self):
         source = (ROOT/'runtime/src/firmware_services.cpp').read_text(encoding='utf-8')
         table = source[source.index('table{{'):source.index('}};')]
-        self.assertEqual(tuple(re.findall(r'\{"([a-z0-9_]+)",0xE0[0-9A-F]{2}\}', table)), project.FIRMWARE_SERVICES)
+        self.assertEqual(tuple(re.findall(r'\{"([a-z0-9_]+)",0xE[0-9A-F]{3}\}', table)), project.FIRMWARE_SERVICES)
         header = (ROOT/'runtime/include/pce/firmware_services.hpp').read_text(encoding='utf-8')
         self.assertIn(f'firmware_service_count={len(project.FIRMWARE_SERVICES)};', header)
 

@@ -80,6 +80,22 @@ class BootStateHostTests(unittest.TestCase):
         self.assertNotEqual(code, 0); self.assertIn('must not carry a save', err)
         self.assertFalse((self.root/'with-save.pceboot').exists())
 
+    def test_a_card_data_boot_with_audio_output_restores_like_the_card(self):
+        # #140: the restore validates audio configuration against the capture,
+        # so audio output must be configured before it, as on the capture run.
+        audio = ['--audio-output', 'on', '--audio-profile', 'raw', '--audio-rate', '44100', '--audio-timing', 'gear']
+        boot = self.root/'audio.pceboot'
+        code, _, err = self.run_host('--system-card-reset', 'super', str(self.card), '1000000', TICKS, 'hybrid',
+                                     '--boot-state-out', str(boot), *audio)
+        self.assertEqual(code, 0, err)
+        code, from_state, err = self.run_host('--card-data-boot', str(boot), str(self.data), '1000000', TICKS, 'hybrid', *audio)
+        self.assertEqual(code, 0, err)
+        code, from_card, err = self.run_host('--system-card-reset', 'super', str(self.card), '1000000', TICKS, 'hybrid', *audio)
+        self.assertEqual(code, 0, err)
+        for key in ('pc', 'a', 'x', 'y', 'sp', 'p', 'mpr', 'ticks', 'cycles'):
+            self.assertEqual(from_state[key], from_card[key], key)
+        self.assertEqual(from_state['audio_output'], from_card['audio_output'])
+
     def test_a_boot_state_is_refused_with_other_card_data_or_a_damaged_file(self):
         boot = self.root/'boot.pceboot'
         self.run_host('--system-card-reset', 'super', str(self.card), '1000000', TICKS, 'hybrid', '--boot-state-out', str(boot))

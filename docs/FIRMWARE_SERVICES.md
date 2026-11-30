@@ -334,7 +334,9 @@ per run:
 
 An unreplaced entry is one of these, entered under MPR7 = `$00`:
 
-- a jump-table entry (`$E000`-`$E0FF`, every three bytes);
+- a jump-table slot (`$E000`-`$E0FF`, every three bytes) that holds `JMP abs`. The
+  Super System Card's reset vector is `$E0F3`, and its NOP padding through `$E0FF`
+  is the card's own reset code, so it is not counted;
 - the entry of a routine or interrupt handler the toolkit models.
 
 `unreplaced` maps each one to its count. It is named when the toolkit models

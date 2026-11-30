@@ -318,17 +318,21 @@ void card_data_only() {
 }
 // Coverage (#89): entries into card routines the run did not declare are
 // counted by entry, named when modelled. Only entries count: not other card
-// PCs, not other MPR7 identities, not a step the deadline stops.
+// PCs, not other MPR7 identities, not a step the deadline stops, and not a
+// slot that holds no JMP (the real card's reset vector is $E0F3, whose NOP
+// padding through $E0FF is its own reset code).
 void unreplaced_coverage() {
     auto bus=machine();auto& b=*bus;
     const auto handler=pce::firmware_service_info(pce::FirmwareService::irq_vdc).entry;
-    for(const unsigned pc:{0xE009u,0xE00Au,0xE200u,unsigned(handler)})(*b.bytes)[pc-0xE000]=0xEA;  // NOP
+    for(const unsigned pc:{0xE00Au,0xE0F3u,0xE200u,unsigned(handler)})(*b.bytes)[pc-0xE000]=0xEA;  // NOP
+    const std::uint8_t jump[]={0x4C,0x00,0xE2};  // A jump-table slot: JMP $E200.
+    b.load(0x0009,jump,3);
     pce::FirmwareServices services;services.enable(pce::FirmwareService::ex_getver);
     b.firmware=&services;
     auto at=[&](std::uint16_t pc,std::uint8_t mpr7=0,std::uint64_t deadline=forever) {
         pce::Cpu s=called(pc);s.mpr[7]=mpr7;pce::step(b,s,deadline,pce::ExecutionPolicy::hybrid);
     };
-    at(0xE009);at(0xE009);at(0xE00A);at(0xE200);at(handler);
+    at(0xE009);at(0xE009);at(0xE00A);at(0xE0F3);at(0xE200);at(handler);
     at(0xE009,0);  // Same entry again.
     {pce::Cpu s=called(0xE009);s.ticks=10;pce::step(b,s,10,pce::ExecutionPolicy::hybrid);}  // Deadline: not run.
     b.kind[0x10]=pce::BankKind::ram;at(0xE009,0x10);  // Another identity at the same PC.

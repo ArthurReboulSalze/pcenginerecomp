@@ -6225,9 +6225,12 @@ void FirmwareServices::replace(FirmwareService service,Bus& bus,Cpu& s) {
     ++calls_[index(service)];
     bus.retire_service(s,0); // Cycles already advanced per modeled instruction.
 }
-void FirmwareServices::note_unreplaced(const Cpu& s) {
+void FirmwareServices::note_unreplaced(const Bus& bus,const Cpu& s) {
     if(s.mpr[7]!=0 || s.pc<0xE000)return;
-    bool entry=s.pc<=0xE0FF && (s.pc-0xE000)%3==0;
+    // A jump-table slot is a JMP abs. The Super System Card's reset vector is
+    // $E0F3, whose NOP padding through $E0FF is the card's own reset code, not
+    // a routine call.
+    bool entry=s.pc<=0xE0FF && (s.pc-0xE000)%3==0 && bus.peek(Bus::physical(s,s.pc))==std::uint8_t(0x4C);
     for(unsigned i=0;!entry && i<firmware_service_count;++i)entry=table[i].entry==s.pc;
     if(entry)++unreplaced_[s.pc];
 }
@@ -6259,7 +6262,7 @@ FirmwareVerifier::~FirmwareVerifier() {if(active_)detach_firmware_log();}
 void FirmwareVerifier::begin(Bus& bus,Cpu& s) {
     if(active_)return; // A nested call runs inside the outer routine's real path.
     const auto service=services_.entered(s);
-    if(!service) {services_.note_unreplaced(s);return;}
+    if(!service) {services_.note_unreplaced(bus,s);return;}
     Active state;
     state.comparison.service=*service;state.comparison.entry=s;state.comparison.sequence=++sequence_;
     state.start=encode_checkpoint(bus,s);

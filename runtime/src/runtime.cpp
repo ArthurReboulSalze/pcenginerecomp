@@ -752,7 +752,7 @@ Exit step(Bus& bus, Cpu& s, std::uint64_t deadline, ExecutionPolicy policy) {
             bus.firmware->replace(*service,bus,s);
             return Exit::executed;
         }
-        if(s.ticks<deadline) bus.firmware->note_unreplaced(s);  // Counted once, when it runs.
+        if(s.ticks<deadline) bus.firmware->note_unreplaced(bus,s);  // Counted once, when it runs.
     }
     if(bus.card_data_only && (Bus::physical(s,s.pc)>>13)<0x80 && bus.kind[Bus::physical(s,s.pc)>>13]==BankKind::rom) {
         char where[8];std::snprintf(where,sizeof where,"$%04X",s.pc);

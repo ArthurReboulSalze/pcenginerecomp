@@ -932,6 +932,9 @@ int main(int argc, char** argv) {
             if(boot.header.disc_sha256!=(disc_path ? pce::image_sha256(disc_path):std::string()))
                 throw pce::Fault("disc is not the one this boot state booted");
             bus.set_recorder_profile(pce::RecorderProfile::hardware);  // Before the restored clocks run.
+            // Audio output is configuration the restore validates against the
+            // captured machine, and it must be enabled before guest clocks run (#140).
+            if(audio_enabled)bus.enable_audio_output(profile,output_rate,timing);
             pce::restore_boot_state(bus,s,boot.core);
             // The boot state carries the BRAM the card left at handoff (the
             // capture refuses --bram, so never a player's save). A loaded save
@@ -1040,7 +1043,7 @@ int main(int argc, char** argv) {
             }
             json<<"]}";
         };
-        if(audio_enabled)bus.enable_audio_output(profile,output_rate,timing);
+        if(audio_enabled && !card_boot)bus.enable_audio_output(profile,output_rate,timing);  // A card boot did it before its restore.
         // The reviewed context binds unshipped source/module manifests. The host
         // independently fingerprints the executable, adjacent DLLs, boot inputs
         // and normalized machine recipe; a TCP request cannot supply identity.

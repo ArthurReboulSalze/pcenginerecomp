@@ -90,11 +90,11 @@ public:
     std::uint64_t suspended() const {return suspended_;}
     std::uint64_t called_out() const {return called_out_;}
     // Coverage (#89): count an entry into a System Card routine that this run
-    // did not declare. That means a jump-table entry ($E000-$E0FF, every three
-    // bytes) or a modelled routine or handler entry, under MPR7 = $00. With the
-    // BIOS present the real routine runs; with card data it stops. Either way
-    // the report names what the declared set misses.
-    void note_unreplaced(const Cpu&);
+    // did not declare. That means a jump-table slot ($E000-$E0FF, every three
+    // bytes, holding JMP abs) or a modelled routine or handler entry, under
+    // MPR7 = $00. With the BIOS present the real routine runs; with card data
+    // it stops. Either way the report names what the declared set misses.
+    void note_unreplaced(const Bus&,const Cpu&);
     const std::map<std::uint16_t,std::uint64_t>& unreplaced() const {return unreplaced_;}
     std::string unreplaced_json() const;
     std::string status_json() const;

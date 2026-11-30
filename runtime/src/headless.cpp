@@ -1191,6 +1191,18 @@ int main(int argc, char** argv) {
         if(port_view)bus.vdc.video.capture_state(true);
         pce::VideoFrame port_frame;
         pce::DesktopExtent rendered_drawable;
+        // Per completed guest frame: did the port renderer publish, or fall back?
+        std::uint64_t port_published=0, port_fallback=0;
+        unsigned port_last_width=0, port_last_height=0;
+        bool port_last_published=false;
+        const auto port_renderer_json=[&] {
+            static constexpr const char* names[]={"4:3","16:9","21:9","auto"};
+            std::ostringstream json;
+            json<<"{\"view\":\""<<names[static_cast<unsigned>(*port_view)]<<"\",\"published\":"<<port_published
+                <<",\"fallback\":"<<port_fallback<<",\"last_width\":"<<port_last_width<<",\"last_height\":"<<port_last_height
+                <<",\"last_published\":"<<(port_last_published?"true":"false")<<'}';
+            return json.str();
+        };
         std::uint64_t seen_resize_events=0;
 #endif
         const auto publish_frame=[&](bool advanced=true) {
@@ -1201,8 +1213,12 @@ int main(int argc, char** argv) {
 #ifdef PCE_PORT_RENDERER
             if(port_view) {
                 rendered_drawable=host.drawable_size();
-                if(pce::render_desktop_frame({bus,*port_view,rendered_drawable,presentation_epoch,s.ticks},port_frame))
-                    frame=&port_frame;
+                const bool published=pce::render_desktop_frame({bus,*port_view,rendered_drawable,presentation_epoch,s.ticks},port_frame);
+                if(published)frame=&port_frame;
+                if(advanced) {  // Redraws of the same guest frame are not counted.
+                    ++(published ? port_published:port_fallback);port_last_published=published;
+                    port_last_width=frame->width;port_last_height=frame->height;
+                }
             }
 #endif
             // Completed RGB time stays fixed while CPU-only partial-frame
@@ -1748,6 +1764,9 @@ int main(int argc, char** argv) {
                     json<<'{';
                     if(title_adapter.compiled())json<<"\"title_adapter\":"<<title_adapter.status_json()<<',';
                     if(firmware.any())json<<"\"firmware_services\":"<<firmware_status_json()<<',';
+#ifdef PCE_PORT_RENDERER
+                    if(port_view)json<<"\"port_renderer\":"<<port_renderer_json()<<',';
+#endif
                     if(reference_enabled)json<<"\"execution_policy\":"<<execution_policy_json()<<',';
                     if(checkpoint_inspect)json<<"\"checkpoint_identity\":\""<<checkpoint_identity<<"\",";
                     if(checkpoint_directory)json<<"\"checkpoint\":"<<checkpoint_window_json()<<',';
@@ -2047,6 +2066,9 @@ int main(int argc, char** argv) {
         if(checkpoint_directory)report<<"\"checkpoint\":"<<checkpoint_window_json()<<',';
         if(title_adapter.compiled())report<<"\"title_adapter\":"<<title_adapter.status_json()<<',';
         if(firmware.any())report<<"\"firmware_services\":"<<firmware_status_json()<<',';
+#ifdef PCE_PORT_RENDERER
+        if(port_view)report<<"\"port_renderer\":"<<port_renderer_json()<<',';
+#endif
         if(reference_enabled)report<<"\"execution_policy\":"<<execution_policy_json()<<',';
         if(reset_boot)report<<"\"boot\":"<<boot_json()<<',';
         if(hucard_boot && hucard_profile!=pce::HuCardProfile::base) {write_cartridge_status(report);report<<',';}

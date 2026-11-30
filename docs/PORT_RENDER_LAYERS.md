@@ -91,6 +91,14 @@ refuses with an explicit "no latched frame" error. Both commands require a
 quiescent pause. `scripts/dev_client.py` decodes the reply with
 `read_video_state()` into bytes and word lists.
 
+### Publish and fallback counters
+
+With a port view, TCP `status` and the final report carry `port_renderer`:
+`view`, `published` and `fallback` counts, plus `last_width`, `last_height` and
+`last_published`. Counts are per completed guest frame, and redraws of the same
+frame are not counted, so `fallback / (published + fallback)` is the real
+fallback rate of a play session.
+
 ## Reconstruction, timing and checkpoints
 
 Use [PresentationHistory](PRESENTATION_HISTORY.md) to compare the original-size

@@ -124,6 +124,15 @@ def _recipe(path):
                 project._choice(boot[key],choices,'declared boot '+key)
             if 'cartridge' not in spec or {'bios','bram','toc','disc','libchdr'} & spec.keys():
                 raise ValueError('Declared ROM roots require a HuCard cartridge and exclude CD assets')
+        elif boot.get('mode')=='card-data-boot':
+            # #129: a no-BIOS consumer. Only declarations that bind the disc
+            # apply; card ROM never runs, so boot-image roots are refused.
+            project._table(boot,{'mode','profile'},name='declared card-data boot')
+            project._choice(boot['profile'],('super',),'declared card-data boot profile')
+            if module['kind'] not in ('cd-loads','overlay','declared'):
+                raise ValueError('A card-data boot prepares CD loads, source sets or overlay libraries')
+            if not {'boot_state','card_data','firmware_services'} <= spec.keys() or {'bios','cartridge'} & spec.keys():
+                raise ValueError('card-data boot requires boot_state, card_data and firmware_services, and no bios')
         elif 'boot' in spec:
             project._table(boot,{'mode','profile'},{'arcade_card'},name='declared System Card boot')
             project._choice(boot['mode'],('system-card-reset',),'declared boot mode')
@@ -245,7 +254,8 @@ def prepare_project(spec_path, output):
         cd_loads=is_cd_loads(source)
         if kind=='overlay' and not overlay:raise ValueError('Overlay preparation requires a closed overlay library')
         if kind=='cd-loads' and not cd_loads:raise ValueError('CD load preparation requires typed offline CD declarations')
-        declaration_image,expected_source=(None,None) if overlay or cd_loads else project._declared_boot_source(spec,source_files)
+        # Resolved only for roots read from the boot image itself.
+        declaration_image,expected_source=(None,None) if overlay or cd_loads or source_set else project._declared_boot_source(spec,source_files)
         if source_set:source_images={k:v for k,v in source_files.items() if k in ASSETS|MEDIA_ASSETS};declaration_image=None
         if cd_loads:source_images={k:v for k,v in source_files.items() if k in MEDIA_ASSETS}
         original_compilation = load_compilation(source,declaration_image,observation_history=history_path,source_images=source_images)
@@ -255,7 +265,7 @@ def prepare_project(spec_path, output):
             original_overlay=original_compilation.declarations
             hashes={k:v[1] for k,v in assets.items()}
             if payload:hashes['payload']=payload[1]
-            project._overlay_machine(spec,hashes,original_overlay)
+            project._overlay_machine(*project.bios_build_machine(spec,source_files,hashes),original_overlay)
         elif source_set:project._declared_source_set(spec,source_files,original_compilation.declarations,
             identities={name:value[1] for name,value in assets.items()})
         elif cd_loads:

@@ -262,6 +262,13 @@ untouched BRAM whether BRAM is blank, formatted or holds a save. That run does
 not cover the disc's IPL path after Run is pressed; a consumer's BIOS-versus-
 card-data comparison with a real save covers that.
 
+**Preparing one.** `prepare_project` builds a card-data consumer from a
+recipe with `[boot] mode = "card-data-boot"`, `profile = "super"`,
+`[boot_state]`, `[card_data]` and `[firmware_services]`, and no `[bios]`. The
+module must be CD loads, a source set or an overlay library. This consumer is
+built separately from its BIOS build. A build receipt binds the descriptor it
+was built from, so the two builds never share one.
+
 **Declared roots.** Declarations that bind the disc admit a card-data boot
 unchanged: CD loads, CD source-set members and overlay libraries. Declarations
 read from the card ROM itself (direct System Card roots, or a source-set `bios`

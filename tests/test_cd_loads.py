@@ -340,6 +340,36 @@ class CdLoadTests(unittest.TestCase):
         self.assertEqual(project.save_identity(project.verify(descriptor,allow_revision_override=True),'c'*64),
                          project.save_identity(checked,'c'*64))
 
+    def test_a_card_data_recipe_prepares_a_no_bios_consumer(self):
+        """#129: prepare_project builds the card-data consumer itself."""
+        from pcerecomp import card_data
+        from test_firmware_services import authored_boot_state
+        fixture=test_project.ConsumerProjectTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        config=tomllib.loads(fixture.text)
+        data=self.root/'card-data.bin';data.write_bytes(bytes(card_data.CARD_DATA_SIZE))
+        state=self.root/'boot.pceboot'
+        state.write_bytes(authored_boot_state('b'*64,project.sha256(data),Toc.from_image(self.images['disc']).image_sha256))
+        services=dict(card='super-3.0',services=['ex_getver'])
+        recipe=dict(schema=1,format=prepare.FORMAT,name='no-bios-cd',sdk=dict(revision='0'*40,allow_revision_override=True),
+            module=dict(kind='cd-loads',path=str(self.path)),boot=dict(mode='card-data-boot',profile='super'),
+            runtime=config['runtime'],limits=config['limits'],firmware_services=services,
+            disc=dict(path=str(self.images['disc'])),toc=dict(path=str(self.images['toc'])),
+            boot_state=dict(path=str(state)),card_data=dict(path=str(data)))
+        spec=self.root/'card-data.toml';spec.write_text(prepare._toml(recipe),encoding='utf-8')
+        with patch.object(prepare,'TOOL_ROOT',fixture.tool):prepare.prepare_project(spec,self.root/'no-bios')
+        checked=project.verify(self.root/'no-bios/project.toml',allow_revision_override=True)
+        self.assertEqual(checked['config']['boot'],dict(mode='card-data-boot',profile='super'))
+        self.assertNotIn('bios',checked['config'])
+        self.assertEqual(project.bios_build_machine(checked['config'],checked['files'])[1]['bios'],'b'*64)
+        for change in (dict(bios=dict(path=str(fixture.root/'program.bin'))),          # a BIOS as well
+                       dict(boot_state=None),                                          # no boot state
+                       dict(module=dict(kind='history',path=str(self.path)))):         # not a declared kind
+            bad={**recipe,**change};bad={k:v for k,v in bad.items() if v is not None}
+            with self.subTest(change=list(change)):
+                spec.write_text(prepare._toml(bad),encoding='utf-8')
+                with patch.object(prepare,'TOOL_ROOT',fixture.tool),self.assertRaises(ValueError):
+                    prepare.prepare_project(spec,self.root/('bad-'+next(iter(change))))
+
     def test_cli_declares_verifies_emits_and_accepts_cd_catalogue_bindings(self):
         common=['--disc',str(self.images['disc']),'--toc',str(self.images['toc'])]
         out=self.root/'cli'

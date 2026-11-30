@@ -1679,7 +1679,8 @@ def bios_build_machine(config, files, hashes=None):
     if header.card_data_sha256 != sha256(files['card_data']):
         raise ValueError("card_data is not the one the boot state's BIOS gives")
     disc = config.get('disc')
-    if header.disc_sha256 != (disc['sha256'].lower() if isinstance(disc, dict) else ''):
+    declared = hashes.get('disc') or (disc.get('sha256', '') if isinstance(disc, dict) else '')
+    if header.disc_sha256 != declared.lower():
         raise ValueError('boot state was captured with another disc')
     view = {key: value for key, value in config.items() if key not in ('boot_state', 'card_data')}
     view['boot'] = {'mode': 'system-card-reset', 'profile': boot['profile']}

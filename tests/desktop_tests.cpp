@@ -1,4 +1,5 @@
 #include "host_pacer_support.hpp"
+#include "pce/dedither.hpp"
 #include "pce/desktop.hpp"
 #include "pce/desktop_input.hpp"
 #include "pce/desktop_view.hpp"
@@ -7,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -307,10 +309,52 @@ int test_gpu_shader(std::string_view preset) {
     std::cout<<"Shader pixels and UHD presentation passed\n";
     return 0;
 }
+// Opt-in GPU check (#109): the shader's dedither, drawn 1:1 with the sharp
+// preset, must match pce::dedither to within one step of 8-bit rounding.
+int test_gpu_dedither() {
+    pce::VideoFrame pattern{256,240,std::vector<std::uint8_t>(256*240*3)};
+    const std::array<std::array<std::uint8_t,3>,4> palette{{{32,32,32},{224,224,224},{200,100,0},{200,100,1}}};
+    std::uint32_t seed=12345;
+    for(unsigned y=0;y<240;++y)for(unsigned x=0;x<256;++x) {
+        seed=seed*1664525u+1013904223u;
+        unsigned index;
+        switch(y%4) {
+        case 0:index=(x+y)&1;break;                        // checkerboard
+        case 1:index=x%8==3 ? 1:0;break;                   // lone one-pixel lines
+        case 2:index=x<128 ? ((x&1) ? 2:0):((x&1) ? 3:2);break;  // colour run, then a near-colour run
+        default:index=(seed>>16)%4;break;                  // noise
+        }
+        std::copy(palette[index].begin(),palette[index].end(),pattern.rgb.begin()+(std::size_t(y)*256+x)*3);
+    }
+    pce::DesktopHost host({.title="Authored GPU dedither test",.scale=1,.hidden=true,.paced=false,
+        .display_mode=pce::DisplayMode::square,.display_shader=pce::DisplayShader::sharp,
+        .shader_parameters={.dedither=100}});
+    host.present(pattern);
+    const auto shaded=host.readback();
+    require(shaded.width==256 && shaded.height==240,"GPU dedither readback is not 1:1");
+    const auto expected=pce::dedither(pattern,100);
+    std::size_t blended=0,worst=0;
+    for(std::size_t i=0;i<expected.rgb.size();++i) {
+        const auto difference=static_cast<std::size_t>(std::abs(int(shaded.rgb[i])-int(expected.rgb[i])));
+        worst=std::max(worst,difference);
+        if(i%3==0 && expected.rgb[i]!=pattern.rgb[i])++blended;
+    }
+    std::cout<<host.renderer_backend()<<" dedither blended "<<blended<<" pixels, largest difference "<<worst<<std::endl;
+    require(worst<=1,"GPU dedither differs from pce::dedither");
+    require(blended>10000,"GPU dedither pattern exercised too few blends");
+    host.set_shader_parameters({.dedither=0});
+    host.redraw(pattern);
+    const auto plain=host.readback();
+    for(std::size_t i=0;i<plain.rgb.size();++i)
+        require(std::abs(int(plain.rgb[i])-int(pattern.rgb[i]))<=1,"GPU dedither 0 changed the frame");
+    std::cout<<"GPU dedither matched the CPU rule"<<std::endl;
+    return 0;
+}
 }
 int main(int argc,char** argv){try{
+    if(argc==2 && std::string_view(argv[1])=="--gpu-dedither")return test_gpu_dedither();
     if(argc==3 && std::string_view(argv[1])=="--gpu-shader")return test_gpu_shader(argv[2]);
-    require(argc==1,"expected no arguments or --gpu-shader PRESET");
+    require(argc==1,"expected no arguments, --gpu-shader PRESET or --gpu-dedither");
     {
         const pce::Bus bus;
         using pce::DesktopFrameInput;

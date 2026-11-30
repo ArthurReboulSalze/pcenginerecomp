@@ -25,9 +25,9 @@ int main() {
     require(params.valid(),"default shader settings invalid");
     const auto uniforms=params.uniforms();
     require(uniforms[0]==0.24f && uniforms[1]==0.22f && uniforms[2]==0.26f && uniforms[3]==0.08f &&
-            uniforms[4]==1.0f && uniforms[5]==1.0f,"default uniform values differ");
+            uniforms[4]==1.0f && uniforms[5]==1.0f && uniforms[6]==0.0f,"default uniform values differ");
     for(auto member:{&pce::ShaderParameters::scanline,&pce::ShaderParameters::mask,
-                    &pce::ShaderParameters::grid,&pce::ShaderParameters::vignette}) {
+                    &pce::ShaderParameters::grid,&pce::ShaderParameters::vignette,&pce::ShaderParameters::dedither}) {
         auto bounded=params;bounded.*member=100;require(bounded.valid(),"effect boundary rejected");
         bounded.*member=101;require(!bounded.valid(),"effect overflow admitted");
     }

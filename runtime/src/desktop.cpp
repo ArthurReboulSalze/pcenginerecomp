@@ -267,7 +267,8 @@ struct DesktopHost::Impl {
             effect==DisplayShader::mono ? 1.0f:effect==DisplayShader::crt_mask ? 2.0f:0.0f,
             shader_parameters.scanline/100.0f,shader_parameters.mask/100.0f,
             shader_parameters.grid/100.0f,shader_parameters.vignette/100.0f,
-            shader_parameters.brightness/100.0f,shader_parameters.saturation/100.0f,0.0f,0.0f,
+            shader_parameters.brightness/100.0f,shader_parameters.saturation/100.0f,
+            shader_parameters.dedither/100.0f,0.0f,
         };
         checked(SDL_SetGPURenderStateFragmentUniforms(shader_state,0,uniforms.data(),sizeof(uniforms)),
                 "set display shader uniforms");

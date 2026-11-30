@@ -940,6 +940,17 @@ kept separate from the LF-normalized publication-byte qualification. No physical
 GPU/audio, retail campaign, independent hardware timing, indirect-table,
 modified-return or asynchronous routine-closure claim is made.
 
+## Display shader dedither (#109)
+
+The display shader has an optional dedither, `--shader-dedither 0..100` (presentation key `dedither`), which is off by default. It blends one-pixel horizontal dithering before any preset samples the frame. A pixel blends only inside a run of alternation, so a lone one-pixel line keeps its edges. [Dedither](DESKTOP_PRESENTATION.md#dedither)
+
+Evidence:
+- `pce::dedither()` (`pce/dedither.hpp`) defines the rule on the CPU. Tests check it against values worked by hand: runs, lone lines and dots, per-channel colour, near colours, edges and refusals.
+- The opt-in `pce-desktop-tests --gpu-dedither` matched it on Direct3D 12 and Vulkan, within one 8-bit step over all 61,440 pixels of an authored 256×240 pattern (23,869 of them blended).
+- With strength 0 the shader takes its previous sampling path unchanged. Guest state, ABI and checkpoints are untouched.
+
+CI builds no desktop host and has no GPU, so the GPU check is manual.
+
 ## Completed-frame clocks and deterministic presentation effects
 
 [Completed-frame effects](PRESENTATION_EFFECTS.md) separate the current CPU clock

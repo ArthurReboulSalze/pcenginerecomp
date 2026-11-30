@@ -57,7 +57,40 @@ Each control affects presets that use that effect. `--shader-brightness` and
 zero saturation produces grayscale. Controls apply only with a shader preset.
 `DesktopOptions::shader_parameters` and `DesktopHost::set_shader_parameters()`
 expose the same validated percentages without creating another GPU device.
-Consumer `presentation` dictionaries accept the six names without the prefix.
+Consumer `presentation` dictionaries accept the seven names without the prefix.
+
+### Dedither
+
+`--shader-dedither 0..100` (default 0, off) blends one-pixel horizontal
+dithering before any preset samples the frame. PC Engine art often relied on a
+composite signal's blur to merge checkerboard and stripe dithering into
+intermediate shades. Every preset otherwise shows that dithering as hard noise.
+
+A pixel blends only when all of the following hold:
+
+- its left and right neighbours are the same colour, compared exactly;
+- it differs from them;
+- one of those neighbours sits in the same kind of alternation.
+
+So a run of dithering blends, while a lone one-pixel line or dot keeps its
+edges. This includes outlines, which a plain horizontal blur would soften. At
+100 a blended pixel moves halfway to its neighbours' colour; lower values move
+it proportionally less. Pixels at the frame's edges never blend.
+
+`pce/dedither.hpp` defines the same rule on the CPU as `pce::dedither()`, with
+exact tests. `pce-desktop-tests --gpu-dedither` is an opt-in hardware check: it
+draws an authored pattern 1:1 through the shader and compares every pixel with
+`pce::dedither()`, allowing one step of 8-bit rounding. It passed on Direct3D
+12 and Vulkan.
+
+Dedither works on the frame the desktop uploads:
+
+- guest frames and port-renderer frames alike;
+- after any software softness, which already blends neighbours, so use one or
+  the other.
+
+It changes presentation only. Guest state, captures and checkpoints are
+unaffected.
 
 `--input-profile FILE` selects validated bindings for up to five guest ports.
 [Input profiles](DESKTOP_INPUT.md)

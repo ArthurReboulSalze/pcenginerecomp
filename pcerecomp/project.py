@@ -21,6 +21,8 @@ from .abi import ABI
 MAX_WALL_SECONDS = 86400
 MAX_MODULE_MANIFEST_BYTES = 64 * 1024 * 1024
 DISPLAY_SHADERS = ("off", "sharp", "crt", "smooth", "lcd", "mono", "crt-mask")
+# Shader percentages: brightness and saturation run 0..200, the rest 0..100.
+SHADER_CONTROLS = ("scanline", "mask", "grid", "vignette", "brightness", "saturation", "dedither")
 SOURCE_DIRS = ("pcerecomp", "runtime", "cmake")
 from .card_data import CARD_DATA_SIZE
 ASSETS = {"bios", "bram", "toc", "disc", "libchdr", "input_script", "cartridge", "card_data", "boot_state"}
@@ -1305,7 +1307,7 @@ def compare_checkpoint_inspections(left, right, output, *, expected_left_receipt
 def _presentation_args(built, presentation, *, renderer=False):
     if presentation is None:
         return []
-    shader_keys = ('scanline', 'mask', 'grid', 'vignette', 'brightness', 'saturation')
+    shader_keys = SHADER_CONTROLS
     options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", *shader_keys}, "presentation")
     if options and built.get("desktop") is not True:
         raise ValueError("Presentation options require a desktop consumer build")
@@ -1960,7 +1962,7 @@ def main(argv=None):
             sub.add_argument('--display-softness', type=int)
             sub.add_argument('--display-persistence', type=int)
             sub.add_argument('--input-profile', type=Path)
-            for control in ('scanline', 'mask', 'grid', 'vignette', 'brightness', 'saturation'):
+            for control in SHADER_CONTROLS:
                 sub.add_argument('--shader-' + control, type=int)
             sub.add_argument("--fullscreen", choices=("on", "off"))
             sub.add_argument("--window-scale", type=int)
@@ -2002,7 +2004,7 @@ def main(argv=None):
             ("shader", args.display_shader), ("scale", args.window_scale),
             ('input_profile', args.input_profile),
             ('softness', args.display_softness), ('persistence', args.display_persistence),
-            *((key, getattr(args, 'shader_' + key)) for key in ('scanline', 'mask', 'grid', 'vignette', 'brightness', 'saturation')),
+            *((key, getattr(args, 'shader_' + key)) for key in SHADER_CONTROLS),
         ) if value is not None}
         if args.fullscreen is not None:
             presentation["fullscreen"] = args.fullscreen == "on"

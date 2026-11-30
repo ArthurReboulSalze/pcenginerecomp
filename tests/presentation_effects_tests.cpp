@@ -1,3 +1,4 @@
+#include "pce/dedither.hpp"
 #include "pce/presentation_effects.hpp"
 #include <iostream>
 #include <limits>
@@ -19,10 +20,42 @@ const pce::VideoFrame bright{1,1,{101,201,255}}, dark{1,1,{0,0,0}};
 void pixels(const pce::VideoFrame& frame,std::initializer_list<std::uint8_t> expected) {
     require(frame.rgb==std::vector<std::uint8_t>(expected),"literal effect RGB differs");
 }
+pce::VideoFrame rows(std::initializer_list<std::initializer_list<std::uint8_t>> greys) {
+    pce::VideoFrame frame{static_cast<unsigned>(greys.begin()->size()),static_cast<unsigned>(greys.size()),{}};
+    for(const auto& row:greys)for(const auto value:row)frame.rgb.insert(frame.rgb.end(),{value,value,value});
+    return frame;
+}
+void dedither_checks() {
+    // Values below are worked by hand from the rule in pce/dedither.hpp.
+    const auto source=rows({{0,200,0,200,0,200},     // dither run
+                            {50,50,250,50,50,50},    // lone one-pixel line
+                            {50,250,250,50,50,50},   // two-pixel line
+                            {10,90,10,30,10,30}});   // a lone dot, then a run
+    require(pce::dedither(source,0).rgb==source.rgb,"dedither strength 0 changed the frame");
+    const auto full=rows({{0,100,100,100,100,200},{50,50,250,50,50,50},{50,250,250,50,50,50},{10,90,10,20,20,30}});
+    require(pce::dedither(source,100).rgb==full.rgb,"dedither at 100 differs from the worked values");
+    const auto half=rows({{0,150,50,150,50,200},{50,50,250,50,50,50},{50,250,250,50,50,50},{10,90,10,25,15,30}});
+    require(pce::dedither(source,50).rgb==half.rgb,"dedither at 50 differs from the worked values");
+    // All three channels must match; each blends on its own.
+    const std::initializer_list<std::uint8_t> p{200,100,0}, q{10,20,30}, m{105,60,15};
+    pce::VideoFrame colour{6,1,{}};
+    for(const auto& c:{p,q,p,q,p,q})colour.rgb.insert(colour.rgb.end(),c);
+    pce::VideoFrame mixed{6,1,{}};
+    for(const auto& c:{p,m,m,m,m,q})mixed.rgb.insert(mixed.rgb.end(),c);
+    require(pce::dedither(colour,100).rgb==mixed.rgb,"dedither colour blend differs from the worked values");
+    auto near=colour;near.rgb[3*3+2]=31;  // One channel off by one: not a repeat.
+    require(pce::dedither(near,100).rgb[3*2]==200,"dedither treated a near colour as the same colour");
+    const auto narrow=rows({{0,200},{200,0}});
+    require(pce::dedither(narrow,100).rgb==narrow.rgb,"dedither changed a frame narrower than three pixels");
+    refuses([&]{(void)pce::dedither(source,101);});
+    auto broken=source;broken.rgb.pop_back();
+    refuses([&]{(void)pce::dedither(broken,50);});
+}
 }
 
 int main() {
     using namespace pce;
+    dedither_checks();
     refuses([]{PresentationEffects effects(0);});
     PresentationEffects effects(100);
 

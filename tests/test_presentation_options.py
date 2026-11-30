@@ -40,12 +40,13 @@ class PresentationOptions(unittest.TestCase):
             profile.write_text('{"schema":1}')
             result = _presentation_args({'desktop': True}, {
                 'brightness': 200, 'saturation': 0, 'scanline': 100,
-                'mask': 0, 'grid': 26, 'vignette': 8, 'input_profile': profile})
+                'mask': 0, 'grid': 26, 'vignette': 8, 'dedither': 100, 'input_profile': profile})
             self.assertEqual(result, ['--shader-scanline', '100', '--shader-mask', '0',
                 '--shader-grid', '26', '--shader-vignette', '8', '--shader-brightness', '200',
-                '--shader-saturation', '0', '--input-profile', str(profile.resolve())])
-            for key in ('scanline', 'mask', 'grid', 'vignette', 'brightness', 'saturation'):
-                for value in (-1, True, 2.5, '10', 201):
+                '--shader-saturation', '0', '--shader-dedither', '100', '--input-profile', str(profile.resolve())])
+            for key in project.SHADER_CONTROLS:
+                over = 201 if key in ('brightness', 'saturation') else 101
+                for value in (-1, True, 2.5, '10', over):
                     with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                         _presentation_args({'desktop': True}, {key: value})
             for value in (False, '', directory):

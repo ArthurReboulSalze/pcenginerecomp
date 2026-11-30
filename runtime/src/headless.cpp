@@ -220,7 +220,7 @@ int main(int argc, char** argv) {
         std::cerr << "CD drive timing: [--cd-timing fixed|gear-distance]; fixed is the retained default, distance timing is calibrated only for LBAs 0..333012.\n";
         std::cerr << "Desktop presentation: [--display-mode integer|square|4:3|16:9] [--display-filter nearest|linear] [--display-shader off|sharp|crt|smooth|lcd|mono|crt-mask] [--fullscreen on|off]\n";
         std::cerr << "Software presentation effects: [--display-softness 0..100] [--display-persistence 0..100]\n";
-        std::cerr << "Desktop controls: [--input-profile FILE] [--shader-scanline 0..100] [--shader-mask 0..100] [--shader-grid 0..100] [--shader-vignette 0..100] [--shader-brightness 0..200] [--shader-saturation 0..200]\n";
+        std::cerr << "Desktop controls: [--input-profile FILE] [--shader-scanline 0..100] [--shader-mask 0..100] [--shader-grid 0..100] [--shader-vignette 0..100] [--shader-brightness 0..200] [--shader-saturation 0..200] [--shader-dedither 0..100]\n";
 #ifdef PCE_PORT_RENDERER
         std::cerr << "Port renderer: [--port-view guest|4:3|16:9|21:9|auto]\n";
 #endif
@@ -291,7 +291,7 @@ int main(int argc, char** argv) {
         const char* display_softness=nullptr;
         const char* display_persistence=nullptr;
         const char* input_profile=nullptr;
-        std::array<const char*,6> shader_controls{};
+        std::array<const char*,7> shader_controls{};
 #ifdef PCE_PORT_RENDERER
         const char* port_view_arg=nullptr;
 #endif
@@ -400,6 +400,7 @@ int main(int argc, char** argv) {
             else if(name=="--shader-vignette" && !shader_controls[3]) shader_controls[3]=argv[option+1];
             else if(name=="--shader-brightness" && !shader_controls[4]) shader_controls[4]=argv[option+1];
             else if(name=="--shader-saturation" && !shader_controls[5]) shader_controls[5]=argv[option+1];
+            else if(name=="--shader-dedither" && !shader_controls[6]) shader_controls[6]=argv[option+1];
 #ifdef PCE_PORT_RENDERER
             else if(name=="--port-view" && !port_view_arg) port_view_arg=argv[option+1];
 #endif
@@ -705,11 +706,12 @@ int main(int argc, char** argv) {
             if(value>100)throw pce::Fault("display persistence percentage out of range");
             effect_settings.persistence=static_cast<unsigned>(value);
         }
-        const std::array<unsigned*,6> shader_values{&shader_parameters.scanline,&shader_parameters.mask,
-            &shader_parameters.grid,&shader_parameters.vignette,&shader_parameters.brightness,&shader_parameters.saturation};
+        const std::array<unsigned*,7> shader_values{&shader_parameters.scanline,&shader_parameters.mask,
+            &shader_parameters.grid,&shader_parameters.vignette,&shader_parameters.brightness,&shader_parameters.saturation,
+            &shader_parameters.dedither};
         for(unsigned n=0;n<shader_controls.size();++n)if(shader_controls[n]) {
             const auto value=number(shader_controls[n]);
-            if(value>(n<4 ? 100u:200u))throw pce::Fault("shader percentage out of range");
+            if(value>(n<4 || n==6 ? 100u:200u))throw pce::Fault("shader percentage out of range");
             *shader_values[n]=static_cast<unsigned>(value);
         }
         const bool fast_forward=unthrottled && std::string(unthrottled)=="on";

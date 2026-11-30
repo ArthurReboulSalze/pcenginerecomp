@@ -410,6 +410,9 @@ def _declared_boot_source(config, files):
         path=files['bios'];image=dict(kind='system-card',profile=boot['profile'],sha256=sha256(path))
     elif 'payload' in config:
         path=files['payload'];image=dict(kind='payload',physical_load=config['payload']['physical_load'],sha256=sha256(path))
+    elif boot.get('mode')=='card-data-boot':
+        raise ValueError('A card-data boot runs no System Card code: declare roots from the disc '
+                         '(CD loads, a source set or an overlay library), not from the card ROM')
     else:
         raise ValueError('Declared roots require a supported explicit boot source')
     return path,metadata(image,path.stat().st_size)
@@ -433,6 +436,8 @@ def _declared_source_set(config,files,declarations,*,identities=None):
             from types import SimpleNamespace
             _cd_load_source(config,files,SimpleNamespace(source_metadata=member['source']),identities=identities)
             continue
+        elif asset=='bios' and boot.get('mode')=='card-data-boot':
+            raise ValueError('A card-data boot runs no System Card code: a source-set bios member cannot apply')
         else:raise ValueError('Declared source member requires its actual supported boot asset')
         if member['source']!=expected:raise ValueError('Declared source member contract disagrees with explicit boot asset')
 
@@ -461,7 +466,7 @@ def _cd_load_source(config, files, declarations, *, identities=None):
         from .overlay_snapshot import machine_for, exact
         machine_hashes = identities if identities is not None else {
             name: config[name]['sha256'] for name in ('cartridge','bios','payload','disc','toc','bram') if name in config}
-        if not exact(resident['machine'], machine_for(config, machine_hashes)):
+        if not exact(resident['machine'], machine_for(*bios_build_machine(config, files, machine_hashes))):
             raise ValueError('CD resident snapshot machine/media contract disagrees with consumer boot')
 
 
@@ -489,7 +494,7 @@ def declaration_arguments(checked):
     return dict(image_path=source, source_images=None)
 
 
-def _module_declared_roots(base, module, files, manifest, source_path, source_metadata,config):
+def _module_declared_roots(base, module, files, manifest, boot_source, config):
     from .declarations import load_compilation
     from .isa import NATIVE
 
@@ -510,10 +515,11 @@ def _module_declared_roots(base, module, files, manifest, source_path, source_me
     cd_loads=is_cd_loads(base/entry['path'])
     images={k:v for k,v in files.items() if k in ASSETS|MEDIA_ASSETS} if source_set else None
     if cd_loads:images={k:v for k,v in files.items() if k in MEDIA_ASSETS}
-    admitted = load_compilation(base/entry['path'], None if source_set or overlay or cd_loads else source_path, observation_history=history_path,source_images=images)
+    source_path, source_metadata = (None, None) if source_set or overlay or cd_loads else boot_source()
+    admitted = load_compilation(base/entry['path'], source_path, observation_history=history_path,source_images=images)
     if admitted.declarations.sha256 != _digest(entry['sha256'], 'module.declared_roots'):
         raise ValueError('module.declared_roots SHA256 mismatch')
-    if overlay:_overlay_machine(config,{k:config[k]['sha256'] for k in ('cartridge','bios','payload','disc','toc','bram') if k in config},admitted.declarations)
+    if overlay:_overlay_machine(*bios_build_machine(config,files,{k:config[k]['sha256'] for k in ('cartridge','bios','payload','disc','toc','bram') if k in config}),admitted.declarations)
     elif source_set:_declared_source_set(config,files,admitted.declarations)
     elif cd_loads:_cd_load_source(config,files,admitted.declarations)
     elif admitted.declarations.source_metadata != source_metadata:
@@ -803,10 +809,11 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
         if card.raw_sha256 != config['cartridge']['sha256']:
             raise ValueError('Cartridge changed during verification')
     if 'declared_roots' in module:
-        source_path,source_metadata=(
-            (card.path,_declared_cartridge_source(card)) if hucard_boot
-            else _declared_boot_source(config,files))
-        admitted_declarations = _module_declared_roots(base,module,files,manifest,source_path,source_metadata,config)
+        # Resolved only for declarations read from the boot image itself; a
+        # source set, CD loads or overlay library binds its own sources.
+        boot_source=((lambda:(card.path,_declared_cartridge_source(card))) if hucard_boot
+                     else (lambda:_declared_boot_source(config,files)))
+        admitted_declarations = _module_declared_roots(base,module,files,manifest,boot_source,config)
     if 'discovery' in module:
         if not hucard_boot:
             raise ValueError('Discovery requires HuCard ROM sources')
@@ -1650,6 +1657,37 @@ def _native_dispatch_provenance(project, result, *, reference_enabled=False):
         return {'valid': False, 'error': str(error)}
 
 
+def bios_build_machine(config, files, hashes=None):
+    """A card-data boot (#129) seen as the BIOS build its boot state came from.
+
+    Machine and media contracts (save identity, overlay and CD resident
+    snapshots) bind the BIOS reset boot. A card-data boot runs the same
+    machine from the state that boot reached, so it presents as that build:
+    boot system-card-reset with its profile, and the BIOS digest from the
+    verified boot-state header in place of boot_state and card_data. The header
+    must name this card data and this disc. Other boots pass through unchanged.
+    Returns (config, hashes); hashes default to the config's declared digests.
+    """
+    if hashes is None:
+        hashes = {name: value['sha256'] for name, value in config.items()
+                  if name in ASSETS and isinstance(value, dict) and 'sha256' in value}
+    boot = config.get('boot')
+    if not (isinstance(boot, dict) and boot.get('mode') == 'card-data-boot'):
+        return config, hashes
+    from .boot_state import read_header
+    header = read_header(files['boot_state'])
+    if header.card_data_sha256 != sha256(files['card_data']):
+        raise ValueError("card_data is not the one the boot state's BIOS gives")
+    disc = config.get('disc')
+    if header.disc_sha256 != (disc['sha256'].lower() if isinstance(disc, dict) else ''):
+        raise ValueError('boot state was captured with another disc')
+    view = {key: value for key, value in config.items() if key not in ('boot_state', 'card_data')}
+    view['boot'] = {'mode': 'system-card-reset', 'profile': boot['profile']}
+    view['bios'] = {'sha256': header.bios_sha256}
+    hashes = {key: value for key, value in hashes.items() if key not in ('boot_state', 'card_data')}
+    return view, hashes | {'bios': header.bios_sha256}
+
+
 def save_identity(project, contract: str) -> str:
     """Stable save binding: exact media/firmware plus an explicit mod/save contract.
 
@@ -1663,18 +1701,9 @@ def save_identity(project, contract: str) -> str:
     media = {key: value for key, value in project["identities"].items()
              if key in {"bios", "disc", "toc"} or key.startswith("disc_component:")}
     if boot is not None and boot.get("mode") == "card-data-boot":
-        # Same machine and media as the BIOS build the boot state was captured
-        # from, so the same identity: saves carry over between the two builds.
-        from .boot_state import read_header
-        header = read_header(project["files"]["boot_state"])
-        if header.card_data_sha256 != project["identities"]["card_data"]:
-            raise ValueError("card_data is not the one the boot state's BIOS gives")
-        disc = project["config"].get("disc")
-        declared = disc["sha256"].lower() if isinstance(disc, dict) else ""
-        if header.disc_sha256 != declared:
-            raise ValueError("boot state was captured with another disc")
-        boot = {"mode": "system-card-reset", "profile": boot["profile"]}
-        media["bios"] = header.bios_sha256
+        # The same identity as its BIOS build: saves carry over between the two.
+        view, hashes = bios_build_machine(project["config"], project["files"])
+        boot, media["bios"] = view["boot"], hashes["bios"]
     elif boot is None or boot.get("mode") != "system-card-reset":
         raise ValueError("Consumer persistence requires a System Card reset boot or a card-data boot")
     binding = {"schema": 1, "kind": "pce-bram-compatibility", "contract": contract,

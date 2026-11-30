@@ -184,6 +184,13 @@ saves carry over without migration. The real card's boot to its title screen
 does not depend on BRAM contents. The IPL path after Run awaits the consumer's
 comparison with a real save.
 
+Declared roots on a card-data boot: the boot source used to be resolved for
+every declarations file, which refused a card-data boot even for CD-load roots
+that bind only the disc. It is now resolved only for roots read from the boot
+image. An authored CD-loads consumer admits as a card-data boot, with the same
+machine and save identity as its BIOS build. Roots in the card ROM are refused
+explicitly.
+
 ## Native Ninja Spirit TAS replay under the recorder profile
 
 The published [Ninja Spirit TAS](https://tasvideos.org/6450S) now replays to its

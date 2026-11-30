@@ -262,9 +262,13 @@ untouched BRAM whether BRAM is blank, formatted or holds a save. That run does
 not cover the disc's IPL path after Run is pressed; a consumer's BIOS-versus-
 card-data comparison with a real save covers that.
 
-Declared native boot sources and source sets still assume a System Card reset
-boot and refuse a card-data boot explicitly; the consumer moving to a
-card-data boot is what settles them.
+**Declared roots.** Declarations that bind the disc admit a card-data boot
+unchanged: CD loads, CD source-set members and overlay libraries. Declarations
+read from the card ROM itself (direct System Card roots, or a source-set `bios`
+member) are refused explicitly, because a card-data boot never runs card code.
+Machine contracts (save identity, overlay and CD resident snapshots, overlay
+package bindings) see a card-data boot as its BIOS build, through
+`project.bios_build_machine`.
 
 Evidence: every private probe driver ran twice in replace mode, with the BIOS
 and with the card data. The seven that use only replaced routines end in

@@ -303,6 +303,43 @@ class CdLoadTests(unittest.TestCase):
         (archive/cd.MAP_NAME).write_text('{}',encoding='utf-8')
         with self.assertRaises(ValueError):incremental._check_declared_archive(archive,binding)
 
+    def test_card_data_boot_admits_cd_load_roots_as_its_bios_build(self):
+        """#129: CD-load roots bind the disc, never the card, so a card-data
+        boot admits them, and its machine is the BIOS build it came from."""
+        from pcerecomp import card_data
+        from test_firmware_services import authored_boot_state
+        fixture=test_project.ConsumerProjectTests();fixture.setUp();self.addCleanup(fixture.doCleanups)
+        config=tomllib.loads(fixture.text)
+        recipe=dict(schema=1,format=prepare.FORMAT,name='offline-cd',sdk=dict(revision='0'*40,allow_revision_override=True),
+            module=dict(kind='cd-loads',path=str(self.path)),payload=config['payload'],runtime=config['runtime'],limits=config['limits'],
+            disc=dict(path=str(self.images['disc'])),toc=dict(path=str(self.images['toc'])))
+        recipe['payload']['path']=str(fixture.root/'program.bin')
+        spec=self.root/'consumer.toml';spec.write_text(prepare._toml(recipe),encoding='utf-8')
+        with patch.object(prepare,'TOOL_ROOT',fixture.tool):prepare.prepare_project(spec,self.root/'consumer')
+        descriptor=self.root/'consumer/project.toml'
+        text=descriptor.read_text(encoding='utf-8')
+        head,rest=text.split('[payload]',1);tail=rest[rest.index('[disc]'):]
+        data=self.root/'consumer/card-data.bin';data.write_bytes(bytes(card_data.CARD_DATA_SIZE))
+        bios=self.root/'consumer/authored.pce';bios.write_bytes(bytes(262144))
+        disc_sha=tomllib.loads(text)['disc']['sha256']
+        state=self.root/'consumer/boot.pceboot'
+        state.write_bytes(authored_boot_state(project.sha256(bios),project.sha256(data),disc_sha))
+        services='[firmware_services]\ncard = "super-3.0"\nservices = ["ex_getver"]\n'
+        def entry(name,path):return f'[{name}]\npath = "{path}"\nsha256 = "{project.sha256(self.root/"consumer"/path)}"\n'
+        card_boot=(head+'[boot]\nmode = "card-data-boot"\nprofile = "super"\n\n'+tail+'\n'
+                   +entry('boot_state','boot.pceboot')+entry('card_data','card-data.bin')+services)
+        descriptor.write_text(card_boot,encoding='utf-8')
+        checked=project.verify(descriptor,allow_revision_override=True)
+        self.assertEqual(checked['config']['boot']['mode'],'card-data-boot')
+        view,hashes=project.bios_build_machine(checked['config'],checked['files'])
+        self.assertEqual(view['boot'],dict(mode='system-card-reset',profile='super'))
+        self.assertEqual(hashes['bios'],project.sha256(bios));self.assertNotIn('card_data',hashes)
+        bios_build=(head+'[boot]\nmode = "system-card-reset"\nprofile = "super"\n\n'+tail+'\n'
+                    +entry('bios','authored.pce')+services)
+        descriptor.write_text(bios_build,encoding='utf-8')
+        self.assertEqual(project.save_identity(project.verify(descriptor,allow_revision_override=True),'c'*64),
+                         project.save_identity(checked,'c'*64))
+
     def test_cli_declares_verifies_emits_and_accepts_cd_catalogue_bindings(self):
         common=['--disc',str(self.images['disc']),'--toc',str(self.images['toc'])]
         out=self.root/'cli'

@@ -36,13 +36,13 @@ def machine_for(config, identities):
 
 def package_binding(descriptor,build_dir,*,allow_revision_override=False):
     """Admit local package bytes; this does not authenticate a TCP peer."""
-    from .project import _verified_package
+    from .project import _verified_package, bios_build_machine
     checked,built,binary,receipt_sha=_verified_package(descriptor,build_dir,allow_revision_override=allow_revision_override)
     identities={k:checked['config'][k]['sha256'] for k in ('cartridge','bios','payload','disc','toc','bram') if k in checked['config']}
     origin=dict(tool=checked['tool_identity'],descriptor_sha256=checked['descriptor_sha256'],
                 build_receipt_sha256=receipt_sha,binary_sha256=built['binary_sha256'])
     validate_origin(origin)
-    return machine_for(checked['config'],identities),origin
+    return machine_for(*bios_build_machine(checked['config'],checked['files'],identities)),origin
 
 
 def validate_machine(value):

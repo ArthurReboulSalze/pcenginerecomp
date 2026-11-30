@@ -182,6 +182,38 @@ finished GUI installer or a universal one-click port generator. Output must be
 outside the kit. The compiled package can be tested with the ordinary TCP and
 same-build checkpoint interfaces.
 
+### CD titles from a numeric CD-load map
+
+A CD title whose code arrives through direct disc loads can ship a profile with
+no bootstrap, route or loader plan. Its recipe module is
+`{"kind": "cd-loads", "path": "cd-loads/roots.json"}`, and `cd_loads.map` holds
+a complete [`pce-cd-load-map-1`](CD_LOADS.md) document: group MPRs, root PCs,
+and per-load LBA, byte offset, sector count, length, destination and copied-byte
+SHA256. The map's media identities must be known `disc`, `toc` and (for CHD)
+`libchdr` asset hashes. The analysis options that carry instruction bytes
+(thunk bodies, jump-table bytes, history evidence) are not accepted, and the
+exporter refuses any profile field that would carry bytes (`data`, `body`,
+`raw`, `identities` and similar) as text, a list or a table.
+
+Setup checks the player's media hashes before writing. It then writes the map
+in canonical form (`port_setup.canonical_map`: sorted keys, compact, LF),
+declares the CD loads from the player's own disc, prepares the consumer and
+compiles it with the supplied toolchain. **No guest runs and no discovery
+happens.** The receipt records `discovery_executed: false`, the declaration
+digest and the SHA256 of the generated `module.cpp` and `module.json`.
+
+The same disc and kit always produce the same module digests, and a developer
+who declares from the same canonical map bytes with the same SDK produces them
+too. A release can therefore publish the expected digests for players to
+compare against their receipt. `module.json` from declaration emits is written
+with LF on every platform for this reason.
+
+Code that does not arrive through a mapped load is not covered by this profile.
+That includes System Card ROM, which can't yet be combined with a CD-load module
+in one consumer ([#95](https://github.com/rages4calm/pcenginerecomp/issues/95)
+follow-up), and code built at run time in work RAM. In a hybrid package that
+code is interpreted.
+
 ## Compressed guest rewind for consumer hosts
 
 `pce/rewind.hpp` supplies `pce::RewindTimeline(context_sha256, payload_bytes,

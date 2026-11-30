@@ -16,16 +16,27 @@ from .feedback import prepare_feedback
 from .overlay_snapshot import exact
 
 FORMAT='pce-port-setup-1'
-def profile(value):
-    value=deepcopy(value);_fields(value,{'format','schema','recipe','bootstrap','route','loader','assets'},'port setup profile')
-    if value['format']!=FORMAT or type(value['schema']) is not int or value['schema']!=1:raise ValueError('Unsupported setup profile')
-    if type(value['recipe']) is not dict or type(value['bootstrap']) is not dict:raise ValueError('Setup requires explicit recipe/numeric bootstrap')
-    spec=value['recipe']
+CD_LOADS_MODULE={'kind':'cd-loads','path':'cd-loads/roots.json'}
+CD_LOAD_MAP='cd-load-map.json'
+# Field names that carry instruction or capture bytes in toolkit documents. A
+# profile is numbers and hashes only; the declared route's bounded RAM edits
+# are its one byte-valued field and are checked separately.
+BYTE_FIELDS=frozenset({'data','body','bytes','raw','identities','instructions','observations','captures','payload_bytes'})
+
+def _numbers_only(value,where='profile'):
+    if type(value) is dict:
+        for key,item in value.items():
+            # A count such as limits.instructions is a number; bytes are text, lists or tables.
+            if key in BYTE_FIELDS and type(item) in (str,list,dict):raise ValueError('Setup profiles carry numbers and hashes only; '+where+'.'+key+' would ship bytes')
+            _numbers_only(item,where+'.'+key)
+    elif type(value) is list:
+        for item in value:_numbers_only(item,where)
+
+def _recipe(spec,names,module):
     project._table(spec,{'schema','format','name','module','runtime','limits'},{'boot','payload'}|project.ASSETS,name='setup recipe')
     if type(spec['name']) is not str or not 1<=len(spec['name'])<=64 or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_' for c in spec['name']):raise ValueError('Portable setup name required')
-    if spec.get('module')!={'kind':'declared','path':'bootstrap.json'}:raise ValueError('Setup bootstrap must use its owned numeric declaration')
+    if spec.get('module')!=module:raise ValueError('Setup bootstrap must use its owned numeric declaration')
     if 'sdk' in spec:raise ValueError('Kit uses the exact exported SDK pin')
-    names=value['assets']
     if type(names) is not dict or not names or set(names)-{'bios','disc','libchdr','cartridge','payload','toc'}:raise ValueError('Explicit setup asset slots required; persistent owner saves excluded')
     for key,hashes in names.items():
         if key not in spec or type(spec[key]) is not dict or spec[key].get('path')!='$'+key:raise ValueError('Recipe paths must be asset placeholders')
@@ -34,6 +45,35 @@ def profile(value):
     # No secondary recipe file may smuggle a path to private media or captures.
     for key,table in spec.items():
         if key not in ('module',*names) and type(table) is dict and 'path' in table:raise ValueError('Unbound setup recipe path')
+
+def _cd_loads_profile(value):
+    """Numeric CD-load map: the player's own disc supplies every byte, no discovery runs."""
+    from .cd_loads import _map
+    _fields(value,{'format','schema','recipe','cd_loads','assets'},'CD load setup profile')
+    if value['format']!=FORMAT or type(value['schema']) is not int or value['schema']!=1:raise ValueError('Unsupported setup profile')
+    if type(value['recipe']) is not dict:raise ValueError('Setup requires an explicit recipe')
+    names=value['assets'];_recipe(value['recipe'],names,CD_LOADS_MODULE)
+    if not {'disc','toc'}<=set(names) or 'cartridge' in names:raise ValueError('CD load setup requires disc and TOC slots and excludes cartridges')
+    section=value['cd_loads'];_fields(section,{'map'},'CD load setup')
+    media=_map(section['map'])['media']
+    if ('libchdr_sha256' in media)!=('libchdr' in names):
+        raise ValueError('CD load map and setup assets disagree about libchdr')
+    for slot,field in (('disc','image_sha256'),('toc','toc_sha256'),('libchdr','libchdr_sha256')):
+        if field in media and media[field] not in names[slot]:
+            raise ValueError('CD load map media '+field+' is not a known '+slot+' asset')
+    _numbers_only(value)
+    return value
+
+def profile(value):
+    value=deepcopy(value)
+    if type(value) is dict and type(value.get('recipe')) is dict and type(value['recipe'].get('module')) is dict \
+            and value['recipe']['module'].get('kind')=='cd-loads':
+        return _cd_loads_profile(value)
+    _fields(value,{'format','schema','recipe','bootstrap','route','loader','assets'},'port setup profile')
+    if value['format']!=FORMAT or type(value['schema']) is not int or value['schema']!=1:raise ValueError('Unsupported setup profile')
+    if type(value['recipe']) is not dict or type(value['bootstrap']) is not dict:raise ValueError('Setup requires explicit recipe/numeric bootstrap')
+    spec=value['recipe'];names=value['assets']
+    _recipe(spec,names,{'kind':'declared','path':'bootstrap.json'})
     route=value['route']
     if type(route) is not list or not 1<=len(route)<=256:raise ValueError('Setup needs a finite baseline route')
     from .capture import integer
@@ -74,6 +114,7 @@ def profile(value):
             if type(image[k]) is not str or image[k] not in choices:raise ValueError('Unsupported bootstrap ROM encoding/profile')
     elif image['kind']=='system-card' and image['profile'] not in ('standard','super'):raise ValueError('Unsupported System Card profile')
     elif image['kind']=='payload':integer(image['physical_load'],0x1FFFFF,'bootstrap payload location')
+    _numbers_only({key:item for key,item in value.items() if key!='route'})
     return value
 
 def _files(root):
@@ -144,10 +185,7 @@ def compiler_environment(root):
     try:yield ['-DCMAKE_CXX_COMPILER='+str(compiler),'-DCMAKE_MAKE_PROGRAM='+str(ninja)]
     finally:os.environ['PATH']=previous
 
-def setup_port(profile_path,assets,output,compiler_root):
-    profile_path=_path(profile_path);store=SnapshotStore();bound=store.read_json(profile_path,max_bytes=1048576);options=profile(bound.value);output=_path(output)
-    if output.exists() or output.is_symlink() or not output.parent.is_dir():raise ValueError('Setup requires a new directory')
-    if (profile_path.parent/'KIT.json').exists() and output.is_relative_to(profile_path.parent):raise ValueError('Setup output must be outside the immutable kit')
+def _player_assets(options,assets,output):
     if type(assets) is not dict or set(assets)!=set(options['assets']):raise ValueError('Provide exactly the profile asset slots')
     recipe=deepcopy(options['recipe']);asset_hashes={};asset_sources={}
     for key,source in assets.items():
@@ -156,6 +194,46 @@ def setup_port(profile_path,assets,output,compiler_root):
         _,sha,cue=prepare._asset(path.parent,dict(path=path.name),key)
         if sha not in options['assets'][key]:raise ValueError('Unrecognized '+key+' input; nothing written')
         asset_hashes[key]=sha;asset_sources[key]=cue;recipe[key]['path']=str(path)
+    return recipe,asset_hashes,asset_sources
+
+def _media_unchanged(assets,asset_hashes,asset_sources):
+    for key,source in assets.items():
+        cue=asset_sources[key]
+        if cue:cue.check_unchanged()
+        if (cue.image_sha256() if cue else project.sha256(_path(source)))!=asset_hashes[key]:raise ValueError('Media changed during setup')
+
+def canonical_map(document):
+    """The exact map bytes a setup declares from; developer builds use the same bytes."""
+    return (json.dumps(document,sort_keys=True,separators=(',',':'),allow_nan=False)+'\n').encode('utf-8')
+
+def _setup_cd_loads(options,bound,store,assets,output,compiler_root):
+    from .cd_loads import declare
+    recipe,asset_hashes,asset_sources=_player_assets(options,assets,output)
+    store.revalidate();output.mkdir()
+    with (output/CD_LOAD_MAP).open('xb') as stream:stream.write(canonical_map(options['cd_loads']['map']))
+    media={key:_path(assets[key]) for key in ('disc','toc','libchdr') if key in assets}
+    declared=declare(output/CD_LOAD_MAP,output/'cd-loads',**media)
+    recipe['module']=dict(kind='cd-loads',path=str(declared.path))
+    (output/'native.toml').write_text(prepare._toml(recipe),encoding='utf-8',newline='\n')
+    prepared=prepare.prepare_project(output/'native.toml',output/'native')
+    with compiler_environment(compiler_root) as args:
+        built=project.build(output/'native/project.toml',output/'native-build',generator='Ninja',cmake_args=args)
+    store.revalidate();_media_unchanged(assets,asset_hashes,asset_sources)
+    module={name:project.sha256(output/'native/module'/name) for name in ('module.cpp','module.json')}
+    value=dict(format='pce-port-setup-receipt-1',schema=1,passed=True,compiled=True,executed=False,discovery_executed=False,native_executed=False,
+        tool=project.source_identity(Path(__file__).resolve().parent.parent),profile_sha256=bound.sha256,assets=asset_hashes,
+        declarations_sha256=declared.sha256,module=module,preparation=prepared,build=built,
+        scope='Player-owned inputs verified before writes; numeric CD-load map declared from the player\'s own disc and compiled. '
+              'No guest discovery ran and no captured bytes were used. The module digests compare against a published developer build of the same kit. Gameplay is not yet qualified.')
+    write(output/'setup.json',value);return value
+
+def setup_port(profile_path,assets,output,compiler_root):
+    profile_path=_path(profile_path);store=SnapshotStore();bound=store.read_json(profile_path,max_bytes=1048576);options=profile(bound.value);output=_path(output)
+    if output.exists() or output.is_symlink() or not output.parent.is_dir():raise ValueError('Setup requires a new directory')
+    if (profile_path.parent/'KIT.json').exists() and output.is_relative_to(profile_path.parent):raise ValueError('Setup output must be outside the immutable kit')
+    if options['recipe']['module']==CD_LOADS_MODULE:
+        return _setup_cd_loads(options,bound,store,assets,output,compiler_root)
+    recipe,asset_hashes,asset_sources=_player_assets(options,assets,output)
     store.revalidate();output.mkdir();write(output/'bootstrap.json',options['bootstrap'])
     (output/'bootstrap.toml').write_text(prepare._toml(recipe),encoding='utf-8',newline='\n');prepare.prepare_project(output/'bootstrap.toml',output/'bootstrap')
     with compiler_environment(compiler_root) as args:
@@ -173,11 +251,7 @@ def setup_port(profile_path,assets,output,compiler_root):
         captures=[output/'baseline/capture.jsonl']+[output/'sweep'/name/'capture.jsonl' for name in swept['sessions']]
         prepared=prepare_feedback(output/'native.toml',captures,output/'native')
         built=project.build(output/'native/consumer/project.toml',output/'native-build',generator='Ninja',cmake_args=args)
-    store.revalidate()
-    for key,source in assets.items():
-        cue=asset_sources[key]
-        if cue:cue.check_unchanged()
-        if (cue.image_sha256() if cue else project.sha256(_path(source)))!=asset_hashes[key]:raise ValueError('Media changed during setup')
+    store.revalidate();_media_unchanged(assets,asset_hashes,asset_sources)
     value=dict(format='pce-port-setup-receipt-1',schema=1,passed=True,compiled=True,executed=False,discovery_executed=True,native_executed=False,tool=project.source_identity(Path(__file__).resolve().parent.parent),profile_sha256=bound.sha256,assets=asset_hashes,
         sweep=dict(epochs=swept['epochs'],identities=swept['identities']),preparation=prepared,build=built,
         scope='Player-owned inputs verified before writes; original guest reference baseline/loader probes captured, actual translated native package compiled. Final native gameplay is not yet qualified. Original captures/epochs retain their actual producers.')

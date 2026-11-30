@@ -749,5 +749,6 @@ def _emit_observations(instructions, output, provenance, accounting, extra, excl
         (output / name).write_text(text, encoding='utf-8', newline='\n')
     if source_revalidate is not None:
         source_revalidate()
-    (output / 'module.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
+    # LF on every platform, like module.cpp: declaration builds publish digests.
+    (output / 'module.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8', newline='\n')
     return manifest

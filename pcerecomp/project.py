@@ -400,7 +400,7 @@ def _declared_boot_source(config, files):
     return path,metadata(image,path.stat().st_size)
 
 
-def _declared_source_set(config,files,declarations):
+def _declared_source_set(config,files,declarations,*,identities=None):
     """Each member must describe the asset as this consumer actually maps it."""
     from .boot_sources import metadata
     for member in declarations.members:
@@ -413,6 +413,11 @@ def _declared_source_set(config,files,declarations):
             expected=metadata(image,path.stat().st_size)
         elif asset=='cartridge' and boot.get('mode')=='hucard-reset':
             _,expected=_declared_boot_source(config,files)
+        elif asset=='cd':
+            # The same media contract as a standalone CD-load module.
+            from types import SimpleNamespace
+            _cd_load_source(config,files,SimpleNamespace(source_metadata=member['source']),identities=identities)
+            continue
         else:raise ValueError('Declared source member requires its actual supported boot asset')
         if member['source']!=expected:raise ValueError('Declared source member contract disagrees with explicit boot asset')
 
@@ -488,7 +493,7 @@ def _module_declared_roots(base, module, files, manifest, source_path, source_me
     source_set=is_source_set(base/entry['path'])
     overlay=is_library(base/entry['path'])
     cd_loads=is_cd_loads(base/entry['path'])
-    images={k:v for k,v in files.items() if k in ASSETS} if source_set else None
+    images={k:v for k,v in files.items() if k in ASSETS|MEDIA_ASSETS} if source_set else None
     if cd_loads:images={k:v for k,v in files.items() if k in MEDIA_ASSETS}
     admitted = load_compilation(base/entry['path'], None if source_set or overlay or cd_loads else source_path, observation_history=history_path,source_images=images)
     if admitted.declarations.sha256 != _digest(entry['sha256'], 'module.declared_roots'):

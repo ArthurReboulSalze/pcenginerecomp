@@ -64,6 +64,15 @@ Consumers support only the roles actually present in their boot recipe:
 | System Card reset | `bios`, `kind="system-card"`, matching Standard/Super profile |
 | Explicit RAM payload | `payload`, matching physical load; optional `bios` with `kind="bios"` and its 32-bank sandbox window |
 
+A `cd` member is a typed [CD-load declaration](CD_LOADS.md) directory,
+`declared-sources/ID/roots.json` with its `cd-load-map.json` beside it (exactly
+those two files; resident snapshots are not supported in a member). Its bytes come
+from the consumer's `disc`, `toc` and, for CHD, `libchdr`, which the caller
+supplies in the same role-to-image map. The consumer check is the standalone
+CD-load media contract. This is how one consumer declares System Card boot roots
+(`bios`) together with a disc's direct loads (`cd`). Operand-live sites in a `cd`
+member stay live in the composed set.
+
 A compiler admission alone does not authorize a different consumer map. Incompatible
 roles, source loads or firmware profiles refuse during preparation/verification.
 Source images remain immutable external boot assets, never mutable module files.

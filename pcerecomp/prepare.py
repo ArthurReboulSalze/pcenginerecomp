@@ -240,7 +240,7 @@ def prepare_project(spec_path, output):
         if kind=='overlay' and not overlay:raise ValueError('Overlay preparation requires a closed overlay library')
         if kind=='cd-loads' and not cd_loads:raise ValueError('CD load preparation requires typed offline CD declarations')
         declaration_image,expected_source=(None,None) if overlay or cd_loads else project._declared_boot_source(spec,source_files)
-        if source_set:source_images={k:v for k,v in source_files.items() if k in ASSETS};declaration_image=None
+        if source_set:source_images={k:v for k,v in source_files.items() if k in ASSETS|MEDIA_ASSETS};declaration_image=None
         if cd_loads:source_images={k:v for k,v in source_files.items() if k in MEDIA_ASSETS}
         original_compilation = load_compilation(source,declaration_image,observation_history=history_path,source_images=source_images)
         source_sha = original_compilation.declarations.sha256
@@ -250,7 +250,8 @@ def prepare_project(spec_path, output):
             hashes={k:v[1] for k,v in assets.items()}
             if payload:hashes['payload']=payload[1]
             project._overlay_machine(spec,hashes,original_overlay)
-        elif source_set:project._declared_source_set(spec,source_files,original_compilation.declarations)
+        elif source_set:project._declared_source_set(spec,source_files,original_compilation.declarations,
+            identities={name:value[1] for name,value in assets.items()})
         elif cd_loads:
             original_cd_loads=original_compilation.declarations
             project._cd_load_source(spec,source_files,original_cd_loads,identities={name:value[1] for name,value in assets.items()})

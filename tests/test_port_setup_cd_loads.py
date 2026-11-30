@@ -100,6 +100,38 @@ class CdLoadPortSetupTests(unittest.TestCase):
                          first['module'])
         self.assertNotIn(b'\r\n', (self.root/'first/native/module/module.json').read_bytes())
 
+    def combined(self):
+        """System Card boot roots for 300 authored one-byte instructions, beyond the old 256-root bound."""
+        bios = self.root/'bios.pce';bios.write_bytes(bytes([0xEA])*300+bytes(262144-300))
+        self.images['bios'] = bios;self.images.pop('payload')
+        profile = copy.deepcopy(self.profile)
+        recipe = profile['recipe'];recipe.pop('payload')
+        recipe.update(module=dict(port_setup.SOURCE_SET_MODULE), boot=dict(mode='system-card-reset', profile='super'),
+                      bios=dict(path='$bios'))
+        profile['assets'].pop('payload');profile['assets']['bios'] = [project.sha256(bios)]
+        profile['bootstrap'] = dict(format='pce-declared-boot-roots-1', schema=1, kind='declared', execution_evidence=False,
+            image=dict(kind='system-card', profile='super', sha256=project.sha256(bios)),
+            roots=[dict(pc=0xE000+i, mpr=[255, 248, 0, 0, 0, 0, 0, 0], selector=0, source_offsets=[i]) for i in range(300)])
+        return profile
+
+    def test_combined_profile_composes_player_bios_roots_with_the_disc_map(self):
+        self.profile = self.combined()
+        self.assertEqual(port_setup.profile(self.profile), self.profile)
+        for mutate in (lambda p: p['bootstrap']['image'].update(profile='standard'),
+                       lambda p: p['bootstrap']['image'].update(sha256='0'*64),
+                       lambda p: p['recipe'].update(module=dict(port_setup.CD_LOADS_MODULE)),
+                       lambda p: p['bootstrap']['roots'][0].update(data=[0xEA])):
+            with self.subTest(mutate=mutate), self.assertRaises(ValueError):
+                bad = copy.deepcopy(self.profile);mutate(bad);port_setup.profile(bad)
+        with self.no_compiler():
+            first = self.setup('first')
+            second = self.setup('second')
+        self.assertTrue(first['boot_roots']);self.assertFalse(first['discovery_executed'])
+        self.assertEqual(first['module'], second['module'])
+        manifest = json.loads((self.root/'first/native/module/module.json').read_text(encoding='utf-8'))
+        self.assertEqual(manifest['declared_roots_format'], 'pce-declared-source-set-1')
+        self.assertEqual(manifest['declared_instructions'], 300+4)
+
     def test_unrecognized_player_media_writes_nothing(self):
         other = self.root/'other.iso';other.write_bytes(self.images['disc'].read_bytes()+bytes(2048))
         with self.no_compiler(), self.assertRaisesRegex(ValueError, 'Unrecognized disc'):

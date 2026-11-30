@@ -16,7 +16,10 @@ from .feedback import prepare_feedback
 from .overlay_snapshot import exact
 
 FORMAT='pce-port-setup-1'
+# A CD-load profile carries the title's whole numeric map; same bound as declarations.
+PROFILE_MAX_BYTES=64*1024*1024
 CD_LOADS_MODULE={'kind':'cd-loads','path':'cd-loads/roots.json'}
+SOURCE_SET_MODULE={'kind':'declared','path':'sources/roots.json'}
 CD_LOAD_MAP='cd-load-map.json'
 # Field names that carry instruction or capture bytes in toolkit documents. A
 # profile is numbers and hashes only; the declared route's bounded RAM edits
@@ -46,13 +49,53 @@ def _recipe(spec,names,module):
     for key,table in spec.items():
         if key not in ('module',*names) and type(table) is dict and 'path' in table:raise ValueError('Unbound setup recipe path')
 
+def _bootstrap(bootstrap,names,max_roots=256):
+    from .capture import integer
+    _fields(bootstrap,{'format','schema','kind','execution_evidence','image','roots'},'setup bootstrap')
+    if (bootstrap['format'] not in ('pce-declared-roots-1','pce-declared-boot-roots-1') or type(bootstrap['schema']) is not int or bootstrap['schema']!=1
+            or bootstrap['kind']!='declared' or bootstrap['execution_evidence'] is not False):raise ValueError('Bootstrap is an explicit numeric source declaration')
+    offsets='rom_offsets' if bootstrap['format']=='pce-declared-roots-1' else 'source_offsets'
+    if type(bootstrap['roots']) is not list or not 1<=len(bootstrap['roots'])<=max_roots:raise ValueError('Explicit numeric bootstrap roots required')
+    for row in bootstrap['roots']:
+        _fields(row,{'pc','mpr','selector',offsets},'numeric bootstrap root')
+        integer(row['pc'],65535,'bootstrap PC');integer(row['selector'],15,'bootstrap selector')
+        if type(row['mpr']) is not list or len(row['mpr'])!=8:raise ValueError('Bootstrap MPR bytes required')
+        for byte in row['mpr']:integer(byte,255,'bootstrap MPR')
+        if type(row[offsets]) is not list or not 1<=len(row[offsets])<=7:raise ValueError('Bootstrap numeric offsets required')
+        for offset in row[offsets]:integer(offset,16*1024*1024,'bootstrap offset')
+    image=bootstrap['image']
+    if type(image) is not dict or 'sha256' not in image or not any(image['sha256'] in hashes for hashes in names.values()):raise ValueError('Bootstrap source hash must match a known asset slot')
+    if offsets=='rom_offsets':_fields(image,{'sha256','profile','header','encoding'},'bootstrap image')
+    elif image.get('kind')=='system-card':_fields(image,{'sha256','kind','profile'},'bootstrap image')
+    elif image.get('kind')=='bios':_fields(image,{'sha256','kind'},'bootstrap image')
+    elif image.get('kind')=='payload':_fields(image,{'sha256','kind','physical_load'},'bootstrap image')
+    else:raise ValueError('Unsupported bootstrap source role')
+    if offsets=='rom_offsets':
+        from .cartridge import PROFILES,HEADERS,ENCODINGS
+        for k,choices in (('profile',PROFILES),('header',HEADERS),('encoding',ENCODINGS)):
+            if type(image[k]) is not str or image[k] not in choices:raise ValueError('Unsupported bootstrap ROM encoding/profile')
+    elif image['kind']=='system-card' and image['profile'] not in ('standard','super'):raise ValueError('Unsupported System Card profile')
+    elif image['kind']=='payload':integer(image['physical_load'],0x1FFFFF,'bootstrap payload location')
+
 def _cd_loads_profile(value):
     """Numeric CD-load map: the player's own disc supplies every byte, no discovery runs."""
     from .cd_loads import _map
-    _fields(value,{'format','schema','recipe','cd_loads','assets'},'CD load setup profile')
+    if type(value) is not dict or not {'format','schema','recipe','cd_loads','assets'}<=set(value)<={'format','schema','recipe','cd_loads','assets','bootstrap'}:
+        raise ValueError('Invalid CD load setup profile fields')
     if value['format']!=FORMAT or type(value['schema']) is not int or value['schema']!=1:raise ValueError('Unsupported setup profile')
     if type(value['recipe']) is not dict:raise ValueError('Setup requires an explicit recipe')
-    names=value['assets'];_recipe(value['recipe'],names,CD_LOADS_MODULE)
+    names=value['assets'];combined='bootstrap' in value
+    _recipe(value['recipe'],names,SOURCE_SET_MODULE if combined else CD_LOADS_MODULE)
+    if combined:
+        # System Card boot roots for the player's own BIOS, composed with the CD loads.
+        bootstrap=value['bootstrap'];boot=value['recipe'].get('boot',{})
+        from .declarations import MAX_ROOTS
+        _bootstrap(bootstrap,names,MAX_ROOTS)  # Firmware coverage is one root per instruction.
+        image=bootstrap['image']
+        if (bootstrap['format']!='pce-declared-boot-roots-1' or image.get('kind')!='system-card'
+                or boot.get('mode')!='system-card-reset' or image['profile']!=boot.get('profile')
+                or image['sha256'] not in names.get('bios',[])):
+            raise ValueError('Combined CD setup requires System Card boot roots for a known BIOS on its reset boot')
     if not {'disc','toc'}<=set(names) or 'cartridge' in names:raise ValueError('CD load setup requires disc and TOC slots and excludes cartridges')
     section=value['cd_loads'];_fields(section,{'map'},'CD load setup')
     media=_map(section['map'])['media']
@@ -66,8 +109,7 @@ def _cd_loads_profile(value):
 
 def profile(value):
     value=deepcopy(value)
-    if type(value) is dict and type(value.get('recipe')) is dict and type(value['recipe'].get('module')) is dict \
-            and value['recipe']['module'].get('kind')=='cd-loads':
+    if type(value) is dict and 'cd_loads' in value:
         return _cd_loads_profile(value)
     _fields(value,{'format','schema','recipe','bootstrap','route','loader','assets'},'port setup profile')
     if value['format']!=FORMAT or type(value['schema']) is not int or value['schema']!=1:raise ValueError('Unsupported setup profile')
@@ -89,31 +131,7 @@ def profile(value):
                 if type(text) is not str or not 2<=len(text)<=512 or len(text)%2 or any(c not in '0123456789abcdef' for c in text):raise ValueError('Setup edits require bounded lowercase hex')
             if len(edit['data'])!=len(edit['expected']):raise ValueError('Setup edit lengths differ')
     plan(value['loader'])
-    bootstrap=value['bootstrap'];_fields(bootstrap,{'format','schema','kind','execution_evidence','image','roots'},'setup bootstrap')
-    if (bootstrap['format'] not in ('pce-declared-roots-1','pce-declared-boot-roots-1') or type(bootstrap['schema']) is not int or bootstrap['schema']!=1
-            or bootstrap['kind']!='declared' or bootstrap['execution_evidence'] is not False):raise ValueError('Bootstrap is an explicit numeric source declaration')
-    offsets='rom_offsets' if bootstrap['format']=='pce-declared-roots-1' else 'source_offsets'
-    if type(bootstrap['roots']) is not list or not 1<=len(bootstrap['roots'])<=256:raise ValueError('Explicit numeric bootstrap roots required')
-    for row in bootstrap['roots']:
-        _fields(row,{'pc','mpr','selector',offsets},'numeric bootstrap root')
-        integer(row['pc'],65535,'bootstrap PC');integer(row['selector'],15,'bootstrap selector')
-        if type(row['mpr']) is not list or len(row['mpr'])!=8:raise ValueError('Bootstrap MPR bytes required')
-        for byte in row['mpr']:integer(byte,255,'bootstrap MPR')
-        if type(row[offsets]) is not list or not 1<=len(row[offsets])<=7:raise ValueError('Bootstrap numeric offsets required')
-        for offset in row[offsets]:integer(offset,16*1024*1024,'bootstrap offset')
-    image=bootstrap['image']
-    if type(image) is not dict or 'sha256' not in image or not any(image['sha256'] in hashes for hashes in names.values()):raise ValueError('Bootstrap source hash must match a known asset slot')
-    if offsets=='rom_offsets':_fields(image,{'sha256','profile','header','encoding'},'bootstrap image')
-    elif image.get('kind')=='system-card':_fields(image,{'sha256','kind','profile'},'bootstrap image')
-    elif image.get('kind')=='bios':_fields(image,{'sha256','kind'},'bootstrap image')
-    elif image.get('kind')=='payload':_fields(image,{'sha256','kind','physical_load'},'bootstrap image')
-    else:raise ValueError('Unsupported bootstrap source role')
-    if offsets=='rom_offsets':
-        from .cartridge import PROFILES,HEADERS,ENCODINGS
-        for k,choices in (('profile',PROFILES),('header',HEADERS),('encoding',ENCODINGS)):
-            if type(image[k]) is not str or image[k] not in choices:raise ValueError('Unsupported bootstrap ROM encoding/profile')
-    elif image['kind']=='system-card' and image['profile'] not in ('standard','super'):raise ValueError('Unsupported System Card profile')
-    elif image['kind']=='payload':integer(image['physical_load'],0x1FFFFF,'bootstrap payload location')
+    _bootstrap(value['bootstrap'],names)
     _numbers_only({key:item for key,item in value.items() if key!='route'})
     return value
 
@@ -127,7 +145,7 @@ def _files(root):
 
 def export_kit(profile_path,output,*,toolchain_root=None):
     root=Path(__file__).resolve().parent.parent;output=_path(output);profile_path=_path(profile_path)
-    _ordinary(profile_path,1048576);store=SnapshotStore();bound=store.read_json(profile_path,max_bytes=1048576);options=profile(bound.value)
+    _ordinary(profile_path,PROFILE_MAX_BYTES);store=SnapshotStore();bound=store.read_json(profile_path,max_bytes=PROFILE_MAX_BYTES);options=profile(bound.value)
     if output.exists() or output.is_symlink() or not output.parent.is_dir():raise ValueError('Kit output requires a new directory')
     if output.is_relative_to(root) and not output.is_relative_to(root/'.local'):raise ValueError('Use .local for private exported kits')
     identity=project.source_identity(root)
@@ -174,7 +192,7 @@ def verify_kit(root):
     if not exact(actual,manifest['files']):raise ValueError('Kit file closure/fingerprints differ')
     identity=project.source_identity(root/'sdk')
     if not exact(identity,manifest['tool']):raise ValueError('Kit SDK pin differs')
-    _ordinary(root/'profile.json',1048576);profile(store.read_json(root/'profile.json',max_bytes=1048576).value);store.revalidate()
+    _ordinary(root/'profile.json',PROFILE_MAX_BYTES);profile(store.read_json(root/'profile.json',max_bytes=PROFILE_MAX_BYTES).value);store.revalidate()
     return dict(passed=True,tool=identity,files=len(actual),toolchain_bundled=manifest['toolchain_bundled'],execution_evidence=False)
 
 @contextmanager
@@ -214,6 +232,13 @@ def _setup_cd_loads(options,bound,store,assets,output,compiler_root):
     media={key:_path(assets[key]) for key in ('disc','toc','libchdr') if key in assets}
     declared=declare(output/CD_LOAD_MAP,output/'cd-loads',**media)
     recipe['module']=dict(kind='cd-loads',path=str(declared.path))
+    if 'bootstrap' in options:
+        from .source_sets import compose_source_set
+        write(output/'firmware.json',options['bootstrap'])
+        declared=compose_source_set([dict(id='firmware',asset='bios',path=output/'firmware.json'),
+                                     dict(id='disc',asset='cd',path=declared.path)],
+                                    output/'sources',dict(bios=_path(assets['bios']),**media))
+        recipe['module']=dict(kind='declared',path=str(declared.path))
     (output/'native.toml').write_text(prepare._toml(recipe),encoding='utf-8',newline='\n')
     prepared=prepare.prepare_project(output/'native.toml',output/'native')
     with compiler_environment(compiler_root) as args:
@@ -222,16 +247,16 @@ def _setup_cd_loads(options,bound,store,assets,output,compiler_root):
     module={name:project.sha256(output/'native/module'/name) for name in ('module.cpp','module.json')}
     value=dict(format='pce-port-setup-receipt-1',schema=1,passed=True,compiled=True,executed=False,discovery_executed=False,native_executed=False,
         tool=project.source_identity(Path(__file__).resolve().parent.parent),profile_sha256=bound.sha256,assets=asset_hashes,
-        declarations_sha256=declared.sha256,module=module,preparation=prepared,build=built,
+        declarations_sha256=declared.sha256,boot_roots='bootstrap' in options,module=module,preparation=prepared,build=built,
         scope='Player-owned inputs verified before writes; numeric CD-load map declared from the player\'s own disc and compiled. '
               'No guest discovery ran and no captured bytes were used. The module digests compare against a published developer build of the same kit. Gameplay is not yet qualified.')
     write(output/'setup.json',value);return value
 
 def setup_port(profile_path,assets,output,compiler_root):
-    profile_path=_path(profile_path);store=SnapshotStore();bound=store.read_json(profile_path,max_bytes=1048576);options=profile(bound.value);output=_path(output)
+    profile_path=_path(profile_path);store=SnapshotStore();bound=store.read_json(profile_path,max_bytes=PROFILE_MAX_BYTES);options=profile(bound.value);output=_path(output)
     if output.exists() or output.is_symlink() or not output.parent.is_dir():raise ValueError('Setup requires a new directory')
     if (profile_path.parent/'KIT.json').exists() and output.is_relative_to(profile_path.parent):raise ValueError('Setup output must be outside the immutable kit')
-    if options['recipe']['module']==CD_LOADS_MODULE:
+    if 'cd_loads' in options:
         return _setup_cd_loads(options,bound,store,assets,output,compiler_root)
     recipe,asset_hashes,asset_sources=_player_assets(options,assets,output)
     store.revalidate();output.mkdir();write(output/'bootstrap.json',options['bootstrap'])

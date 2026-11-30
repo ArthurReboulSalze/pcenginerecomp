@@ -208,11 +208,23 @@ too. A release can therefore publish the expected digests for players to
 compare against their receipt. `module.json` from declaration emits is written
 with LF on every platform for this reason.
 
-Code that does not arrive through a mapped load is not covered by this profile.
-That includes System Card ROM, which can't yet be combined with a CD-load module
-in one consumer ([#95](https://github.com/rages4calm/pcenginerecomp/issues/95)
-follow-up), and code built at run time in work RAM. In a hybrid package that
-code is interpreted.
+Add `bootstrap` to cover the player's System Card as well. It must be a
+`pce-declared-boot-roots-1` declaration (`image.kind = "system-card"`) whose
+profile matches the recipe's System Card reset boot, and whose image hash is a
+known `bios` asset. Firmware coverage is one root per instruction, so these
+bootstraps take the declarations' own root bound rather than the 256 of a
+discovery bootstrap. The recipe module is then
+`{"kind": "declared", "path": "sources/roots.json"}`. Setup declares the CD loads
+from the disc, writes the boot roots, and composes both into one
+[source set](SOURCE_SETS.md) (`bios` and `cd` members) before preparing and
+compiling. The receipt records `boot_roots: true`, and the digests stay
+deterministic.
+
+Code built at run time in work RAM is not covered by either profile. In a
+hybrid package it is interpreted. Self-modified operands are covered through
+[operand-live sites](CD_LOADS.md#operand-live-sites) in the map. Profiles may
+hold up to 64 MiB, the same bound as numeric declarations, so a whole title's
+map fits.
 
 ## Compressed guest rewind for consumer hosts
 

@@ -1,6 +1,8 @@
 #include "pce/scanline.hpp"
 #include "pce/runtime.hpp"
 #include <algorithm>
+#include <array>
+#include <cstdint>
 #include <limits>
 
 namespace pce {
@@ -121,8 +123,20 @@ void VideoOutput::pixel(const Vdc& vdc, const Vce& vce) {
     // VCE maps it through border color $100 at this dot. A mid-frame CR=0
     // outside burst continues to use the ordinary transparent index zero.
     const auto index=burst_ ? 256:indices_[x];
-    const auto rgb=vce_rgb(vce.palette[index],vce.control);
+    const auto color=vce.palette[index];
     const auto offset=(static_cast<std::size_t>(row_)*back_.width+x)*3;
+    if(!(vce.control&128)) {
+        // Colour output: the three 3-bit levels as vce_rgb computes them, from a compile-time table.
+        static constexpr auto level=[] {
+            std::array<std::uint8_t,8> value{};
+            for(unsigned step=0;step<8;++step) value[step]=static_cast<std::uint8_t>(step*255/7);
+            return value;
+        }();
+        auto* destination=back_.rgb.data()+offset;
+        destination[0]=level[(color>>3)&7];destination[1]=level[(color>>6)&7];destination[2]=level[color&7];
+        return;
+    }
+    const auto rgb=vce_rgb(color,vce.control);
     for(unsigned channel=0;channel<3;++channel) back_.rgb[offset+channel]=rgb[channel];
 }
 void VideoOutput::end_line(const Vdc& vdc, const Vce* palette) {

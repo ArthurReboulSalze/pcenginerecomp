@@ -66,6 +66,12 @@ struct DesktopStats {
     // the image, and the present call itself (mostly the VSync wait).
     std::uint64_t display_missed=0, display_upload_ns=0, display_present_ns=0;
     std::uint64_t display_lead_ns=0;  // Current render lead of the schedule.
+    // Refreshes whose due present was held back at least once because the
+    // guest could not afford it (#162; it may still have presented later in
+    // the same refresh), and the running cost of one present (render + upload +
+    // present call). Refreshes with nothing new are skipped, not presented,
+    // and counted as repeated.
+    std::uint64_t display_deferred=0, display_cost_ns=0;
 };
 
 // Main-thread presentation/input only. No guest clock, controller latch, memory,
@@ -124,17 +130,24 @@ public:
     // is called whenever a display present is due, and must present once.
     void pace(std::uint64_t guest_ticks, const std::function<void()>& display_present={});
     // Display-paced presents (#154). display_present_due() is cheap enough to
-    // poll between guest instructions. display_guest_ticks() is the guest time
-    // at the vblank the next present will be shown at, or nothing until paced.
+    // poll between guest instructions. It is true only when a present is due
+    // AND the guest, at `guest_ticks`, is ahead of wall time by at least what a
+    // present costs (#162): the guest keeps its clock first, and a refresh it
+    // cannot afford shows the previous image (counted as deferred).
+    // display_guest_ticks() is the guest time at the vblank the next present
+    // will be shown at, or nothing until paced.
     bool display_paced() const;
     double display_refresh_hz() const;
-    bool display_present_due() const;
+    bool display_present_due(std::uint64_t guest_ticks);
     std::optional<std::uint64_t> display_guest_ticks() const;
     // Present a new image (frame and stamp), or the current image again
     // (nullptr, for DisplayPresent::repeated), on the display schedule.
     // render_ns: how long the caller spent drawing this image; the schedule
     // starts later presents that much earlier (a running average).
     void present_display(const VideoFrame*, const PresentationStamp*, DisplayPresent, std::uint64_t render_ns=0);
+    // Nothing new to show on the coming refresh: no present call at all (the
+    // display repeats the last image by itself). Counted as repeated.
+    void skip_display_refresh();
     void reset_pacing(); // A debugger pause must not create wall-time catch-up.
     // Actual SDL render-target RGB, including the letterbox. Redraw/read occurs
     // before present, as SDL requires. At most four million output pixels.

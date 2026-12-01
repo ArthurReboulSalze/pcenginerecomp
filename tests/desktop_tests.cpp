@@ -308,6 +308,17 @@ unsigned test_display_pacing() {
     lead.set_lead(5*ms);
     require(!lead.due(10*ms+period-margin-5*ms-ms/10) && lead.due(10*ms+period-margin-5*ms) &&
             lead.until_due(10*ms+ms)==period-margin-5*ms-ms,"render lead differs");
+    // Skip (#162): nothing new for the coming refresh, so no present until
+    // its vblank; before the lock, for half a refresh.
+    PresentClock skipping(period,margin);
+    skipping.skip(0);
+    require(!skipping.due(period/2-1) && skipping.due(period/2),"an unlocked skip did not hold half a refresh");
+    skipping.presented(period,period+ms/10);skipping.presented(period+ms,period+10*ms);  // locked at period+10 ms
+    const auto locked=period+10*ms;
+    require(skipping.due(locked+period-margin),"a locked clock was not due");
+    skipping.skip(locked+period-margin);
+    require(!skipping.due(locked+period-margin) && !skipping.due(locked+period-1) &&
+            skipping.due(locked+2*period-margin),"a skip did not hold exactly its refresh");
     lead.set_lead(period);
     require(lead.lead_ns()==period/2,"render lead was not capped");++checks;
     PresentClock off;

@@ -247,8 +247,26 @@ mode requires a known refresh rate (24 to 1000 Hz) and refuses
 
 Everything runs on one thread, so the work per second has to fit: about 60 ×
 (emulating a frame + render_desktop_frame) plus about 75 × (between + upload)
-at 75 Hz. On a 74.97 Hz display the widescreen example kept every refresh,
-nearly all interpolated, with an artificial between cost of 5, 7 and 9 ms.
+at 75 Hz. When it does not, **the guest keeps its clock first** (#162). A
+present runs only if the guest, after it, would be at most 4 ms behind wall
+time (the pacer catches that up); otherwise that refresh keeps showing the
+previous image. The host learns a present's cost as a running average of
+render, upload and the present call. A refresh with nothing new (the image on
+screen is already the right one) is not presented at all, since the display
+repeats it by itself.
+
+Measured on a 74.97 Hz display with the widescreen example and an artificial
+load, per guest frame / per between call:
+
+| Load | Before #162 | After |
+| --- | --- | --- |
+| none | 60 fps, 75 presents/s | same |
+| 2 ms / 8 ms | 60 fps, 35 interpolated/s | 60 fps, 60 interpolated/s |
+| 8 ms / 8 ms | **45 fps**, 16 interpolated/s | 60 fps, 30 interpolated/s |
+
+A full-size upload is a real share of that cost: about 3 ms for 1704×960 RGB
+with the GPU renderer, against under 0.5 ms for the present itself. A renderer
+that interpolates at guest size and lets the display scale pays far less.
 
 TCP `status` (under `host.desktop`) and the final report carry `display`:
 `present_rate`, `vsync`, `refresh_hz`, `guest_frames`, `presents`, and
@@ -259,7 +277,11 @@ shown for the first time, the same image again), plus `between_renderer` and
 due time). Where the time goes, as totals in nanoseconds: `frame_render_ns`
 (render_desktop_frame), `between_ns` (the between-frames renderer), `upload_ns`
 (uploading and drawing each presented image) and `present_ns` (the present call,
-mostly the VSync wait). `lead_ns` is the schedule's current render lead.
+mostly the VSync wait). `lead_ns` is the schedule's current render lead,
+`cost_ns` the running cost of one present, and `deferred` counts refreshes whose
+due present was held back at least once because the guest could not afford it
+(it may still have presented later in the same refresh). `repeated` now counts
+refreshes skipped because nothing new was ready.
 
 Measured on Windows with a 74.97 Hz display and the
 [widescreen example](../examples/widescreen/README.md), whose renderer moves the

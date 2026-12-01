@@ -72,7 +72,7 @@ public:
 // that did not block (the swap chain had room) still returns soon after the
 // call, and the next vblank is re-learned from whichever present blocks next.
 class PresentClock {
-    std::uint64_t period_ns_=0,margin_ns_=0,lead_ns_=0,vblank_ns_=0,last_shown_ns_=0;
+    std::uint64_t period_ns_=0,margin_ns_=0,lead_ns_=0,vblank_ns_=0,last_shown_ns_=0,skipped_ns_=0;
     unsigned unblocked_=0;
     bool known_=false;
 public:
@@ -92,10 +92,16 @@ public:
         lead_ns_=std::min(lead_ns,room);
     }
     std::uint64_t lead_ns() const {return lead_ns_;}
-    void reset() {known_=false;unblocked_=0;last_shown_ns_=0;}
+    void reset() {known_=false;unblocked_=0;last_shown_ns_=0;skipped_ns_=0;}
+    // The caller has nothing new for the coming refresh (#162): the display
+    // keeps showing the last image by itself, so no present is needed. The
+    // refresh is marked handled: due() stays false until its vblank (or half
+    // a refresh before the clock has locked).
+    void skip(std::uint64_t now) {skipped_ns_=known_ ? next_vblank(now):now+period_ns_/2;}
     // A present is due once the next vblank is no more than margin + lead away.
     bool due(std::uint64_t now) const {
-        return period_ns_ && (!known_ || now+margin_ns_+lead_ns_>=next_vblank(now));
+        if(!period_ns_ || now<skipped_ns_)return false;
+        return !known_ || now+margin_ns_+lead_ns_>=next_vblank(now);
     }
     // The vblank the next present will be shown at.
     std::uint64_t next_vblank(std::uint64_t now) const {

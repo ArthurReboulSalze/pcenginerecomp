@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <limits>
 #include <memory>
@@ -37,7 +38,24 @@ struct DesktopHost::Impl {
     HostPacer pacer;
     PresentClock present_clock;
     std::uint64_t render_average_ns=0;
+    std::uint64_t present_cost_ns=0,deferred_vblank=0;
     bool display_paced=false;
+    // #162: a present may run only when the guest, after it, would be at most
+    // kDisplayLagNs behind wall time. The pacer's late tolerance lets the next
+    // frames catch that up, so presents use spare time and the guest keeps its
+    // clock. Measured on the widescreen example at 74.97 Hz: 4 ms gave the most
+    // interpolated presents (0 and 8 ms fewer). A refresh the guest cannot
+    // afford keeps showing the previous image.
+    static constexpr std::uint64_t kDisplayLagNs=4000000;
+    bool afford_present(std::uint64_t now,std::uint64_t guest_ticks) {
+        const auto end=now+present_cost_ns;
+        const auto wall=pacer.guest_ticks_at(end>kDisplayLagNs ? end-kDisplayLagNs:0);
+        if(!wall || guest_ticks>=*wall)return true;
+        // Counted once per refresh; it may still present later in the window.
+        const auto vblank=present_clock.next_vblank(now);
+        if(vblank!=deferred_vblank) {deferred_vblank=vblank;++stats.display_deferred;}
+        return false;
+    }
     double refresh_hz=0;
     std::string title;
     DesktopStats stats;
@@ -676,9 +694,11 @@ PresentationEffectSettings DesktopHost::effect_settings() const {return impl_->e
 void DesktopHost::reset_pacing() {impl_->pacer.reset();impl_->present_clock.reset();}
 bool DesktopHost::display_paced() const {return impl_->display_paced;}
 double DesktopHost::display_refresh_hz() const {return impl_->refresh_hz;}
-bool DesktopHost::display_present_due() const {
-    const auto& p=*impl_;
-    return p.display_paced && !p.paused && p.present_clock.due(SDL_GetTicksNS());
+bool DesktopHost::display_present_due(std::uint64_t guest_ticks) {
+    auto& p=*impl_;
+    if(!p.display_paced || p.paused)return false;
+    const auto now=SDL_GetTicksNS();
+    return p.present_clock.due(now) && p.afford_present(now,guest_ticks);
 }
 std::optional<std::uint64_t> DesktopHost::display_guest_ticks() const {
     const auto& p=*impl_;
@@ -703,11 +723,21 @@ void DesktopHost::present_display(const VideoFrame* frame,const PresentationStam
     checked(SDL_RenderPresent(p.renderer),"present display refresh");
     const auto after=SDL_GetTicksNS();
     p.stats.display_upload_ns+=before-start;p.stats.display_present_ns+=after-before;
+    // Running cost of a present (1/8 weight): drawing, uploading and the call.
+    const auto cost=render_ns+(after-start);
+    p.present_cost_ns=p.present_cost_ns ? p.present_cost_ns-p.present_cost_ns/8+cost/8:cost;
+    p.stats.display_cost_ns=p.present_cost_ns;
     p.stats.display_missed+=p.present_clock.presented(before,after);
     p.stats.display_present_max_ns=std::max(p.stats.display_present_max_ns,after-before);
     ++p.stats.display_presents;
     ++(kind==DisplayPresent::interpolated ? p.stats.display_interpolated:
        kind==DisplayPresent::latest ? p.stats.display_latest:p.stats.display_repeated);
+}
+void DesktopHost::skip_display_refresh() {
+    auto& p=*impl_;
+    if(!p.display_paced)throw Fault("display refresh skip without display pacing");
+    p.present_clock.skip(SDL_GetTicksNS());
+    ++p.stats.display_repeated;
 }
 void DesktopHost::pace(std::uint64_t ticks,const std::function<void()>& display_present) {
     auto& p=*impl_;
@@ -730,15 +760,21 @@ void DesktopHost::pace(std::uint64_t ticks,const std::function<void()>& display_
         return;
     }
     // Display-paced (#154): wait for the guest deadline, presenting on each
-    // refresh meanwhile. A present can end after the deadline (by at most the
-    // clock margin); the pacer's late tolerance absorbs that.
+    // refresh meanwhile, but only presents the guest can afford (#162): when
+    // the time left before the deadline is less than a present's running
+    // cost, the refresh is skipped and the guest keeps its clock.
     const auto deadline=SDL_GetTicksNS()+decision.wait_ns;
     for(;;) {
         const auto now=SDL_GetTicksNS();
         if(!p.paused && p.present_clock.due(now)) {
-            const auto presents=p.stats.display_presents;
+            if(!p.afford_present(now,ticks)) {
+                if(now<deadline)SDL_DelayNS(deadline-now);
+                break;
+            }
+            const auto presents=p.stats.display_presents,repeats=p.stats.display_repeated;
             display_present();
-            if(p.stats.display_presents==presents)throw Fault("display present callback did not present");
+            if(p.stats.display_presents==presents && p.stats.display_repeated==repeats)
+                throw Fault("display present callback neither presented nor skipped");
             continue;
         }
         if(now>=deadline)break;

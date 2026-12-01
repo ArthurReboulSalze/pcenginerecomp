@@ -1399,7 +1399,7 @@ int main(int argc, char** argv) {
                 if(!current && (!g || entry.snapshot.completed_ticks<=*g))current=&entry;
             }
             if(!current && display_count)current=&display_frames[(display_newest+3-(display_count-1))%3];
-            if(!current) {host.present_display(nullptr,nullptr,pce::DisplayPresent::repeated);return;}
+            if(!current) {host.skip_display_refresh();return;}
             for(unsigned n=0;n<display_count;++n) {
                 const auto& entry=display_frames[(display_newest+3-n)%3];
                 if(entry.snapshot.sequence+1==current->snapshot.sequence && entry.snapshot.epoch==current->snapshot.epoch
@@ -1429,7 +1429,7 @@ int main(int argc, char** argv) {
                     }
                 }
             }
-            if(display_shown==shown->snapshot.sequence)host.present_display(nullptr,nullptr,pce::DisplayPresent::repeated);
+            if(display_shown==shown->snapshot.sequence)host.skip_display_refresh();  // Already on screen.
             else {
                 host.present_display(&shown->image,&shown->stamp,pce::DisplayPresent::latest);
                 display_shown=shown->snapshot.sequence;
@@ -1446,7 +1446,8 @@ int main(int argc, char** argv) {
                 <<",\"present_max_ns\":"<<stats.display_present_max_ns
                 <<",\"missed\":"<<stats.display_missed<<",\"upload_ns\":"<<stats.display_upload_ns
                 <<",\"present_ns\":"<<stats.display_present_ns<<",\"between_ns\":"<<display_between_ns
-                <<",\"frame_render_ns\":"<<display_frame_render_ns<<",\"lead_ns\":"<<stats.display_lead_ns<<'}';
+                <<",\"frame_render_ns\":"<<display_frame_render_ns<<",\"lead_ns\":"<<stats.display_lead_ns
+                <<",\"deferred\":"<<stats.display_deferred<<",\"cost_ns\":"<<stats.display_cost_ns<<'}';
         };
 #endif
         const auto publish_frame=[&](bool advanced=true) {
@@ -2028,7 +2029,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_PORT_RENDERER
             // Display-paced (#154): pump() runs about every millisecond of guest
             // time while emulating, well inside the clock's 2 ms margin.
-            if(!paused() && host.display_present_due())display_present();
+            if(!paused() && host.display_present_due(s.ticks))display_present();
 #endif
 #ifdef PCE_PORT_RENDERER
             if(seen_resize_events!=host.stats().resize_events) {

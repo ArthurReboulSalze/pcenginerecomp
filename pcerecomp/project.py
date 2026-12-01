@@ -139,8 +139,8 @@ def validate_firmware_services(config):
             raise ValueError('card_data stands in for bios in a payload sandbox or a card-data boot; declare one or the other')
     elif 'bios' not in config or not (reset or sandbox):
         raise ValueError('Firmware services model the Super System Card: use its hashed reset boot or a payload sandbox with bios')
-    if config['runtime'].get('recorder_profile', 'hardware') != 'hardware' or 'title_adapter' in config:
-        raise ValueError('Firmware services exclude historical recorder profiles and title adapters')
+    if config['runtime'].get('recorder_profile', 'hardware') != 'hardware':
+        raise ValueError('Firmware services exclude historical recorder profiles')
     return section
 
 
@@ -678,6 +678,14 @@ def _verify(descriptor: Path, *, allow_revision_override=False,
     if 'title_adapter' in config:
         from .title_adapter import verify_descriptor
         adapter_inputs = verify_descriptor(base, config['title_adapter'], files)
+        if 'firmware_services' in config:
+            # A replaced routine runs as one service call, with no instruction
+            # boundaries inside it, and a card-data boot has no card code at all.
+            # So adapter events may only be guest code, never System Card banks.
+            for event in adapter_inputs[0].value['events']:
+                if event['mpr'][event['pc'] >> 13] < 0x80:
+                    raise ValueError(f"Title adapter event {event['name']} is in System Card code, "
+                                     "which firmware services replace or omit")
     if 'port_renderer' in config:
         from .port_renderer import verify_descriptor as verify_renderer
         verify_renderer(base, config['port_renderer'], files)
@@ -1157,6 +1165,8 @@ def command_for(project: dict, binary: Path, *, dev_port=None, start_paused=Fals
         raise ValueError('Firmware verification requires a declared [firmware_services] section')
     if firmware_verify is not None and 'card_data' in config:
         raise ValueError('Firmware verification needs the real card: declare bios, not card_data')
+    if firmware_verify is not None and 'title_adapter' in config:
+        raise ValueError('Firmware verification is evidence: verify on a build without a title adapter')
     if firmware is not None and (bus_trace is not None or disc_origin or dev_branches):
         raise ValueError('Firmware services exclude bus traces, disc-origin discovery and branch evaluation')
     adapter = _title_options(project,title_mode,title_settings)

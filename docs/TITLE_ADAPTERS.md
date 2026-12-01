@@ -120,3 +120,18 @@ have no direct BRAM/file-save API. Cross-package continuation of adapter-bearing
 packages and the CORE-only rewind helper are not supported in v1. The legacy
 `project.run` qualification wrapper also refuses adapter options; use supported
 prepare/build/launch planning and the example's explicit qualification workflow.
+
+## With firmware services and card-data boots (#150)
+
+A title adapter can be combined with `[firmware_services]`, including a
+card-data boot that has no BIOS file, as long as every event site is guest
+code. An event whose PC, under the event's own MPRs, maps to a System Card bank
+(`$00`–`$7F`) is refused for two reasons:
+
+- a replaced routine runs as one service call, with no instruction boundaries
+  inside it;
+- a card-data boot has no card code at all.
+
+Firmware verification (`--firmware-verify`) is refused on adapter builds,
+because it is evidence. Verify the service set on a build without the adapter.
+

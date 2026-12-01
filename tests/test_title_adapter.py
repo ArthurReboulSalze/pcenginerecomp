@@ -179,6 +179,26 @@ class ConsumerTitleContractTests(unittest.TestCase):
         receipt_path.write_text(json.dumps(built),encoding='utf-8')
         return directory,binary,built
 
+    def test_adapters_run_with_firmware_services_only_in_guest_code(self):
+        # #150: guest-code events (here CD RAM bank $82 at $4000) work alongside
+        # replaced System Card routines; events in card banks cannot.
+        bios=self.root/'authored.pce';bios.write_bytes(bytes(262144))
+        config=tomllib.loads(self.fixture.descriptor.read_text(encoding='utf-8'))
+        config['bios']=dict(path='authored.pce',sha256=project.sha256(bios))
+        config['firmware_services']=dict(card='super-3.0',services=['ex_getver'])
+        self.fixture.descriptor.write_text(prepare._toml(config),encoding='utf-8',newline='\n')
+        checked=self.fixture.verify()
+        self.assertIn('--firmware-services',project.command_for(checked,Path('runner')))
+        with self.assertRaisesRegex(ValueError,'without a title adapter'):
+            project.command_for(checked,Path('runner'),firmware_verify=self.root/'verify.jsonl')
+        card_event=manifest();card_event['events'][0]['mpr']=[255,248,128,129,130,131,132,0]
+        card_event['events'][0]['pc']=0xE000  # MPR7 = $00: System Card bank 0.
+        path=self.root/'adapter/manifest.json';path.write_text(json.dumps(card_event),encoding='utf-8')
+        config['title_adapter']['manifest']['sha256']=project.sha256(path)
+        self.fixture.descriptor.write_text(prepare._toml(config),encoding='utf-8',newline='\n')
+        with self.assertRaisesRegex(ValueError,'System Card code'):
+            self.fixture.verify()
+
     def test_manifest_headers_and_source_are_explicit_descriptor_bindings(self):
         self.assertEqual({key for key in self.checked['files'] if key.startswith('title_adapter_')},
                          {'title_adapter_source','title_adapter_manifest','title_adapter_header:h000'})

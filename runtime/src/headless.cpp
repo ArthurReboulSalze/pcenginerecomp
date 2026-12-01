@@ -1030,8 +1030,12 @@ int main(int argc, char** argv) {
             if(!firmware.any())throw pce::Fault("--firmware-services requires at least one service");
             if(system_card_boot ? system_card!=pce::SystemCardProfile::super:(!(bios_path || card_data_path) || hucard_boot))
                 throw pce::Fault("firmware services model the Super System Card: use its reset boot or a payload sandbox with --bios");
-            if(legacy_recorder || title_adapter_enabled || bus_trace_path || disc_origin_enabled || branches_enabled)
-                throw pce::Fault("firmware services exclude historical recorder profiles, title adapters, bus traces, disc-origin discovery and branch evaluation");
+            if(legacy_recorder || bus_trace_path || disc_origin_enabled || branches_enabled)
+                throw pce::Fault("firmware services exclude historical recorder profiles, bus traces, disc-origin discovery and branch evaluation");
+            // Title adapters (#150): events in guest code only, which project
+            // admission checks against the manifest; never under verification.
+            if(title_adapter_enabled && firmware_verify_path)
+                throw pce::Fault("firmware verification is evidence: verify on a build without a title adapter");
         }
         if(firmware_verify_path && !firmware.any())throw pce::Fault("--firmware-verify requires --firmware-services");
         if(card_data_path && (!firmware.any() || firmware_verify_path || (system_card_boot && !card_boot) || hucard_boot || bios_path))

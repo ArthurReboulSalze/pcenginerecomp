@@ -3,6 +3,7 @@
 #include <charconv>
 #include <chrono>
 #include <initializer_list>
+#include <iostream>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -755,9 +756,15 @@ struct DevServer::Impl {
       idle = Clock::now();
     }
     const auto now = Clock::now();
-    if (now - idle > std::chrono::seconds(5) ||
-        (request_pending && now - request_started > std::chrono::seconds(5)) ||
-        (!tx.empty() && now - tx_started > std::chrono::seconds(5))) {
+    const bool idle_expired = now - idle > std::chrono::seconds(5);
+    const bool request_expired = request_pending && now - request_started > std::chrono::seconds(5);
+    const bool send_expired = !tx.empty() && now - tx_started > std::chrono::seconds(5);
+    if (idle_expired || request_expired || send_expired) {
+      // Say why: a client that only sees a reset connection cannot tell a
+      // lease expiry from a crashed host (one did; see DEV_SERVER.md).
+      std::cerr << (idle_expired ? "PCE dev server: closed the client after 5 s without a request (send ping to keep it open)\n"
+                    : request_expired ? "PCE dev server: closed the client after 5 s with an incomplete request\n"
+                    : "PCE dev server: closed the client after 5 s unable to send its response\n") << std::flush;
       disconnect();
       return;
     }

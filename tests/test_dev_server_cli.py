@@ -193,6 +193,26 @@ class DevelopmentServerCliTests(unittest.TestCase):
     def test_wall_timeout_remains_active_while_tcp_paused(self):
         check_paused_wall_timeout(self, HEADLESS)
 
+    def test_idle_lease_closes_the_client_and_says_why(self):
+        # A silent client is closed after five seconds; the host keeps running
+        # and names the reason on stderr, so the reset is not mistaken for a crash.
+        with tempfile.TemporaryDirectory() as tmp:
+            app = RunningSandbox(HEADLESS, Path(tmp), wall_seconds=30)
+            try:
+                app.client.call('status')
+                time.sleep(5.6)
+                with self.assertRaises((DevError, OSError)):
+                    app.client.call('status')
+                self.assertIsNone(app.process.poll())
+                app.client.close()
+                retry = DevClient(app.port, timeout=5)
+                retry.call('quit');retry.close()
+                stdout, stderr = app.process.communicate(timeout=10)
+                self.assertEqual(app.process.returncode, 0, stderr)
+                self.assertIn('PCE dev server: closed the client after 5 s without a request', stderr)
+            finally:
+                app.close()
+
     def test_pipelined_input_status_is_current_without_guest_retirement(self):
         check_pipelined_host_input(self, HEADLESS)
 

@@ -418,7 +418,10 @@ complete guest frame returns an error.
 - Idle connections, incomplete requests, and outgoing responses have five-second
   bounds. An active script should issue a command at least once every five
   seconds; the CLI's timed hold sends a ping each second. Slow peers cannot
-  indefinitely retain the response buffer or block simulation.
+  indefinitely retain the response buffer or block simulation. The host keeps
+  running after closing a client, and says why on stderr (`PCE dev server:
+  closed the client after 5 s ...`). A client that only sees a reset connection
+  (Windows error 10053) should check stderr before assuming the host crashed.
 - Socket polling, command handling, SDL readback, and input snapshot application
   happen on the main thread. There is no unsynchronized worker touching guest
   memory. Paused RAM edits use the guarded command above; there is no host-language

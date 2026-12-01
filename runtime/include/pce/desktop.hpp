@@ -61,6 +61,11 @@ struct DesktopStats {
     // first time, or the same image again.
     std::uint64_t display_presents=0, display_interpolated=0, display_latest=0, display_repeated=0;
     std::uint64_t display_present_max_ns=0;  // Longest present call (VSync wait included).
+    // Refreshes that got no present at all (the host was busy past a due
+    // time), and where a display present's time goes: uploading and drawing
+    // the image, and the present call itself (mostly the VSync wait).
+    std::uint64_t display_missed=0, display_upload_ns=0, display_present_ns=0;
+    std::uint64_t display_lead_ns=0;  // Current render lead of the schedule.
 };
 
 // Main-thread presentation/input only. No guest clock, controller latch, memory,
@@ -127,7 +132,9 @@ public:
     std::optional<std::uint64_t> display_guest_ticks() const;
     // Present a new image (frame and stamp), or the current image again
     // (nullptr, for DisplayPresent::repeated), on the display schedule.
-    void present_display(const VideoFrame*, const PresentationStamp*, DisplayPresent);
+    // render_ns: how long the caller spent drawing this image; the schedule
+    // starts later presents that much earlier (a running average).
+    void present_display(const VideoFrame*, const PresentationStamp*, DisplayPresent, std::uint64_t render_ns=0);
     void reset_pacing(); // A debugger pause must not create wall-time catch-up.
     // Actual SDL render-target RGB, including the letterbox. Redraw/read occurs
     // before present, as SDL requires. At most four million output pixels.

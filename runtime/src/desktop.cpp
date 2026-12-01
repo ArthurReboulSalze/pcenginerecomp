@@ -36,6 +36,7 @@ struct DesktopHost::Impl {
     std::array<std::uint16_t,5> pressed{};
     HostPacer pacer;
     PresentClock present_clock;
+    std::uint64_t render_average_ns=0;
     bool display_paced=false;
     double refresh_hz=0;
     std::string title;
@@ -684,9 +685,16 @@ std::optional<std::uint64_t> DesktopHost::display_guest_ticks() const {
     if(!p.display_paced)return std::nullopt;
     return p.pacer.guest_ticks_at(p.present_clock.next_vblank(SDL_GetTicksNS()));
 }
-void DesktopHost::present_display(const VideoFrame* frame,const PresentationStamp* stamp,DisplayPresent kind) {
+void DesktopHost::present_display(const VideoFrame* frame,const PresentationStamp* stamp,DisplayPresent kind,std::uint64_t render_ns) {
     auto& p=*impl_;
     if(!p.display_paced)throw Fault("display present without display pacing");
+    if(render_ns) {
+        // Running average (1/8 weight) plus a quarter for variation.
+        p.render_average_ns=p.render_average_ns ? p.render_average_ns-p.render_average_ns/8+render_ns/8:render_ns;
+        p.present_clock.set_lead(p.render_average_ns+p.render_average_ns/4);
+        p.stats.display_lead_ns=p.present_clock.lead_ns();
+    }
+    const auto start=SDL_GetTicksNS();
     if(frame) {
         if(stamp)p.image(*frame,stamp);else p.image(*frame,nullptr);
     } else if(kind!=DisplayPresent::repeated)throw Fault("a new display present requires an image");
@@ -694,7 +702,8 @@ void DesktopHost::present_display(const VideoFrame* frame,const PresentationStam
     const auto before=SDL_GetTicksNS();
     checked(SDL_RenderPresent(p.renderer),"present display refresh");
     const auto after=SDL_GetTicksNS();
-    p.present_clock.presented(before,after);
+    p.stats.display_upload_ns+=before-start;p.stats.display_present_ns+=after-before;
+    p.stats.display_missed+=p.present_clock.presented(before,after);
     p.stats.display_present_max_ns=std::max(p.stats.display_present_max_ns,after-before);
     ++p.stats.display_presents;
     ++(kind==DisplayPresent::interpolated ? p.stats.display_interpolated:

@@ -235,17 +235,31 @@ two SATs. Pairs are offered only for consecutive frames of one presentation
 epoch, so restores, memory writes and cheats never interpolate across a jump.
 Interpolated images are host-only, like every port view.
 
-The schedule: presents are issued 2 ms before each predicted vblank and wait
-for it, which also re-learns the vblank time on every present. The host checks
-for a due present while waiting for a frame's deadline and about every
-millisecond of guest time while emulating. Display mode requires a known
-refresh rate (24 to 1000 Hz) and refuses `--unthrottled on`.
+The schedule: a present is due 2 ms plus the renderer's lead before each
+predicted vblank. The lead is a running average of the between-frames
+renderer's time plus a quarter, capped at half a refresh, so the present call
+itself still comes before the vblank and waits for it. That wait re-learns the
+vblank time. A present that arrives late does not block and leaves the
+schedule alone. The host checks for a due present while waiting for a frame's
+deadline and about every millisecond of guest time while emulating. Display
+mode requires a known refresh rate (24 to 1000 Hz) and refuses
+`--unthrottled on`.
+
+Everything runs on one thread, so the work per second has to fit: about 60 ×
+(emulating a frame + render_desktop_frame) plus about 75 × (between + upload)
+at 75 Hz. On a 74.97 Hz display the widescreen example kept every refresh,
+nearly all interpolated, with an artificial between cost of 5, 7 and 9 ms.
 
 TCP `status` (under `host.desktop`) and the final report carry `display`:
 `present_rate`, `vsync`, `refresh_hz`, `guest_frames`, `presents`, and
 `interpolated` / `latest` / `repeated` presents (between images, a frame's image
 shown for the first time, the same image again), plus `between_renderer` and
 `present_max_ns`. `presents / guest_frames` is presents per guest frame.
+`missed` counts refreshes that got no present at all (the host was busy past a
+due time). Where the time goes, as totals in nanoseconds: `frame_render_ns`
+(render_desktop_frame), `between_ns` (the between-frames renderer), `upload_ns`
+(uploading and drawing each presented image) and `present_ns` (the present call,
+mostly the VSync wait). `lead_ns` is the schedule's current render lead.
 
 Measured on Windows with a 74.97 Hz display and the
 [widescreen example](../examples/widescreen/README.md), whose renderer moves the

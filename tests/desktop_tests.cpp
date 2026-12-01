@@ -280,6 +280,36 @@ unsigned test_display_pacing() {
     PresentClock never_blocks(period,margin);
     for(int n=0;n<3;++n)never_blocks.presented(n*ms,n*ms);
     require(!never_blocks.due(2*ms+ms),"a driver that never blocks kept presents back to back");++checks;
+    // Missed refreshes: vblanks that passed with no present at all.
+    PresentClock counted(period,margin);
+    require(counted.presented(0,ms/10)==0 && counted.presented(ms,10*ms)==0,"locking counted missed refreshes");
+    std::uint64_t at=10*ms;  // Locked: a vblank at 10 ms.
+    require(counted.presented(at+period-margin,at+period)==0,"a present on the next refresh counted as missed");
+    at+=period;
+    // Busy past two due times: the call starts after two vblanks, does not
+    // block, and lands on the third refresh after the last one.
+    require(counted.presented(at+2*period+ms,at+2*period+ms+ms/10)==2,"two skipped refreshes were not counted");
+    counted.reset();
+    require(counted.presented(at+9*period,at+9*period+9*ms)==0,"refreshes across a reset were counted");++checks;
+    // Once locked, late presents that do not block never move the vblank grid,
+    // however many come in a row (the never-blocks fallback is pre-lock only).
+    PresentClock late(period,margin);
+    late.presented(0,ms/10);late.presented(ms,10*ms);  // locked at 10 ms
+    for(int n=1;n<=6;++n) {
+        const auto vblank=10*ms+std::uint64_t(n)*period;
+        require(late.presented(vblank+3*ms,vblank+3*ms+ms/5)==0,"a late present on its own refresh counted as missed");
+        require(late.next_vblank(vblank+4*ms)==vblank+period,"late presents shifted the vblank grid");
+    }
+    ++checks;
+    // Render lead: a present becomes due earlier by the caller's drawing time,
+    // capped at half a refresh.
+    PresentClock lead(period,margin);
+    lead.presented(0,ms/10);lead.presented(ms,10*ms);
+    lead.set_lead(5*ms);
+    require(!lead.due(10*ms+period-margin-5*ms-ms/10) && lead.due(10*ms+period-margin-5*ms) &&
+            lead.until_due(10*ms+ms)==period-margin-5*ms-ms,"render lead differs");
+    lead.set_lead(period);
+    require(lead.lead_ns()==period/2,"render lead was not capped");++checks;
     PresentClock off;
     require(!off.due(0),"a clock without a period was due");++checks;
     // Snapshots: RAM as the frame completed, ROM live, the frame's own latch.

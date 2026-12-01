@@ -1384,6 +1384,9 @@ int main(int argc, char** argv) {
         unsigned display_newest=0,display_count=0;
         pce::VideoFrame display_between;
         std::optional<std::uint64_t> display_shown;  // Sequence of the image on screen, unless interpolated.
+        // Host time in the port renderer: render_desktop_frame per guest frame,
+        // and the between-frames renderer per display present.
+        std::uint64_t display_frame_render_ns=0,display_between_ns=0;
         const auto display_present=[&] {
             // The display runs one guest frame behind: at guest time g it shows
             // the pair (previous, current) with current the newest frame at or
@@ -1411,10 +1414,15 @@ int main(int argc, char** argv) {
                     if(const auto between=pce::desktop_between_renderer()) {
                         const pce::DesktopFrameInput before(bus,previous->snapshot,*port_view,rendered_drawable,&port_settings);
                         const pce::DesktopFrameInput after(bus,current->snapshot,*port_view,rendered_drawable,&port_settings);
-                        if(between(before,after,phase,display_between)) {
+                        const auto between_start=std::chrono::steady_clock::now();
+                        const bool drawn=between(before,after,phase,display_between);
+                        const auto between_ns=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now()-between_start).count());
+                        display_between_ns+=between_ns;
+                        if(drawn) {
                             auto stamp=current->stamp;
                             stamp.width=display_between.width;stamp.height=display_between.height;
-                            host.present_display(&display_between,&stamp,pce::DisplayPresent::interpolated);
+                            host.present_display(&display_between,&stamp,pce::DisplayPresent::interpolated,between_ns);
                             display_shown.reset();
                             return;
                         }
@@ -1435,7 +1443,10 @@ int main(int argc, char** argv) {
                 <<",\"presents\":"<<stats.display_presents<<",\"interpolated\":"<<stats.display_interpolated
                 <<",\"latest\":"<<stats.display_latest<<",\"repeated\":"<<stats.display_repeated
                 <<",\"between_renderer\":"<<(pce::desktop_between_renderer() ? "true":"false")
-                <<",\"present_max_ns\":"<<stats.display_present_max_ns<<'}';
+                <<",\"present_max_ns\":"<<stats.display_present_max_ns
+                <<",\"missed\":"<<stats.display_missed<<",\"upload_ns\":"<<stats.display_upload_ns
+                <<",\"present_ns\":"<<stats.display_present_ns<<",\"between_ns\":"<<display_between_ns
+                <<",\"frame_render_ns\":"<<display_frame_render_ns<<",\"lead_ns\":"<<stats.display_lead_ns<<'}';
         };
 #endif
         const auto publish_frame=[&](bool advanced=true) {
@@ -1446,7 +1457,10 @@ int main(int argc, char** argv) {
 #ifdef PCE_PORT_RENDERER
             if(port_view) {
                 rendered_drawable=host.drawable_size();
+                const auto render_start=std::chrono::steady_clock::now();
                 const bool published=pce::render_desktop_frame({bus,*port_view,rendered_drawable,presentation_epoch,s.ticks,&port_settings},port_frame);
+                if(advanced)display_frame_render_ns+=static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now()-render_start).count());
                 if(published)frame=&port_frame;
                 if(advanced) {  // Redraws of the same guest frame are not counted.
                     ++(published ? port_published:port_fallback);port_last_published=published;

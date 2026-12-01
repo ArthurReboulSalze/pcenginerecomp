@@ -72,19 +72,30 @@ public:
 // that did not block (the swap chain had room) still returns soon after the
 // call, and the next vblank is re-learned from whichever present blocks next.
 class PresentClock {
-    std::uint64_t period_ns_=0,margin_ns_=0,vblank_ns_=0;
+    std::uint64_t period_ns_=0,margin_ns_=0,lead_ns_=0,vblank_ns_=0,last_shown_ns_=0;
     unsigned unblocked_=0;
     bool known_=false;
 public:
     PresentClock(std::uint64_t period_ns=0,std::uint64_t margin_ns=0) {set_period(period_ns,margin_ns);}
     void set_period(std::uint64_t period_ns,std::uint64_t margin_ns) {
-        period_ns_=period_ns;margin_ns_=std::min(margin_ns,period_ns/2);known_=false;unblocked_=0;
+        period_ns_=period_ns;margin_ns_=std::min(margin_ns,period_ns/2);known_=false;unblocked_=0;last_shown_ns_=0;
     }
     std::uint64_t period_ns() const {return period_ns_;}
-    void reset() {known_=false;unblocked_=0;}
-    // A present is due once the next vblank is no more than `margin` away.
+    // Time the caller spends drawing a present's image before the present
+    // call. A present becomes due that much earlier, so a slow renderer still
+    // reaches the present call before its vblank. Capped at half a refresh:
+    // a longer lead presents while the previous image is still queued, so the
+    // present call waits most of a refresh and starves emulation (measured: a
+    // 9 ms renderer at 75 Hz kept every refresh with this cap, 15% without).
+    void set_lead(std::uint64_t lead_ns) {
+        const auto room=period_ns_/2;
+        lead_ns_=std::min(lead_ns,room);
+    }
+    std::uint64_t lead_ns() const {return lead_ns_;}
+    void reset() {known_=false;unblocked_=0;last_shown_ns_=0;}
+    // A present is due once the next vblank is no more than margin + lead away.
     bool due(std::uint64_t now) const {
-        return period_ns_ && (!known_ || now+margin_ns_>=next_vblank(now));
+        return period_ns_ && (!known_ || now+margin_ns_+lead_ns_>=next_vblank(now));
     }
     // The vblank the next present will be shown at.
     std::uint64_t next_vblank(std::uint64_t now) const {
@@ -94,15 +105,32 @@ public:
     // Wall time until the next present is due (0 when due now).
     std::uint64_t until_due(std::uint64_t now) const {
         if(due(now))return 0;
-        return next_vblank(now)-margin_ns_-now;
+        return next_vblank(now)-margin_ns_-lead_ns_-now;
     }
     // Record a present: `before` and `after` bracket the present call. One
     // that blocked for at least half the margin returned at a vblank.
-    void presented(std::uint64_t before,std::uint64_t after) {
+    // Returns the refreshes skipped since the previous present (#154): how many
+    // vblanks passed with no present at all, for example because the host was
+    // busy past a due time. Not counted across a reset (pause) or before lock.
+    std::uint64_t presented(std::uint64_t before,std::uint64_t after) {
+        const bool blocked=after-before>=margin_ns_/2;
+        // The refresh this present lands on: the vblank it blocked to, or the
+        // next one after the call when the swap chain took it at once.
+        const auto shown=known_ ? (blocked ? after:next_vblank(before)):0;
         // Until a present has blocked, presents are due back to back: the
         // second fills the swap chain and blocks to a vblank. A driver that
         // never blocks is accepted after three presents rather than spinning.
-        if(after-before>=margin_ns_/2 || ++unblocked_>=3) {vblank_ns_=after;known_=true;unblocked_=0;}
+        // Only before the lock: afterwards a present that did not block
+        // returned at no vblank, and taking it as one shifts the whole schedule
+        // later (it did, by 3.7 ms every third present, losing ~6 refreshes/s).
+        if(blocked || (!known_ && ++unblocked_>=3)) {vblank_ns_=after;known_=true;unblocked_=0;}
+        std::uint64_t missed=0;
+        if(shown && last_shown_ns_ && shown>last_shown_ns_ && period_ns_) {
+            const auto refreshes=(shown-last_shown_ns_+period_ns_/2)/period_ns_;
+            if(refreshes>1)missed=refreshes-1;
+        }
+        if(shown)last_shown_ns_=shown;
+        return missed;
     }
 };
 } // namespace pce

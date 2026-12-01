@@ -51,6 +51,12 @@ struct DesktopHost::Impl {
     bool effect_has_timing=false;
     DisplayShader effect=DisplayShader::off;
     std::array<bool,SDL_SCANCODE_COUNT> confirmation_keys{};
+    // Hotkeys (#148).
+    std::vector<DesktopHotkey> hotkey_events;
+    bool ff_key=false,ff_pad=false,modifier_down=false,combo_used=false;
+    std::array<bool,34> control_down{};
+    std::array<std::uint32_t,5> blocked_buttons{};  // Held through a load: masked until released.
+    int hotkey_slot=-1;
     DesktopExtent windowed_extent{256,240};
 #if SDL_VERSION_ATLEAST(3,4,0)
     SDL_GPUDevice* gpu=nullptr;
@@ -120,12 +126,70 @@ struct DesktopHost::Impl {
         }
         SDL_free(ids);
     }
+    // A hotkey pad's modifier reaches the guest only as a release tap; its
+    // combination buttons are withheld while the modifier is down.
+    bool guest_withheld(unsigned slot,unsigned button) const {
+        if(blocked_buttons[slot]&(1u<<button))return true;
+        if(static_cast<int>(slot)!=hotkey_slot)return false;
+        if(static_cast<int>(button)==input.hotkeys.modifier)return true;
+        return modifier_down && input.hotkeys.gamepad[button]!=DesktopHotkey::none;
+    }
+    // Trigger hysteresis: pressed past half travel, released below a quarter.
+    bool control_pressed(SDL_Gamepad* pad,unsigned control) const {
+        if(control<32)return SDL_GetGamepadButton(pad,static_cast<SDL_GamepadButton>(control));
+        const int value=SDL_GetGamepadAxis(pad,control==DesktopHotkeys::left_trigger ?
+            SDL_GAMEPAD_AXIS_LEFT_TRIGGER:SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+        return control_down[control] ? value>8192:value>16384;
+    }
+    void poll_hotkey_pad() {
+        for(unsigned slot=0;slot<gamepads.size();++slot) {  // Release clears a load's block.
+            auto* pad=gamepads[slot];
+            for(unsigned n=0;n<32;++n)
+                if((blocked_buttons[slot]&(1u<<n)) && (!pad || !SDL_GetGamepadButton(pad,static_cast<SDL_GamepadButton>(n))))
+                    blocked_buttons[slot]&=~(1u<<n);
+        }
+        auto* pad=hotkey_slot>=0 ? gamepads[static_cast<unsigned>(hotkey_slot)]:nullptr;
+        const bool modifier=pad && focused && SDL_GetGamepadButton(pad,static_cast<SDL_GamepadButton>(input.hotkeys.modifier));
+        bool fast=false;
+        for(unsigned control=0;control<input.hotkeys.gamepad.size();++control) {
+            const auto action=input.hotkeys.gamepad[control];
+            if(action==DesktopHotkey::none)continue;
+            const bool now=pad && focused && control_pressed(pad,control);
+            if(modifier && now) {
+                if(action==DesktopHotkey::fast_forward)fast=true;
+                else if(!control_down[control])hotkey_events.push_back(action);
+                combo_used=true;
+            }
+            control_down[control]=now;
+        }
+        ff_pad=fast;
+        if(modifier_down && !modifier) {
+            // A clean release (no combination) is the modifier's own guest press.
+            if(!combo_used && hotkey_slot>=0) {
+                const auto slot=static_cast<unsigned>(hotkey_slot);
+                pulse(gamepad_pending[slot],input.slots[slot].gamepad_buttons[static_cast<unsigned>(input.hotkeys.modifier)]);
+            }
+            combo_used=false;
+        }
+        modifier_down=modifier;
+    }
+    // The same rule for a press event, read against the modifier's live state
+    // (a modifier and its combination can arrive in one poll).
+    bool withheld_at_press(unsigned slot,unsigned button) const {
+        if(blocked_buttons[slot]&(1u<<button))return true;
+        if(static_cast<int>(slot)!=hotkey_slot)return false;
+        if(static_cast<int>(button)==input.hotkeys.modifier)return true;
+        auto* pad=gamepads[slot];
+        return pad && input.hotkeys.gamepad[button]!=DesktopHotkey::none &&
+               SDL_GetGamepadButton(pad,static_cast<SDL_GamepadButton>(input.hotkeys.modifier));
+    }
     std::uint16_t gamepad_mask(unsigned slot) const {
         const auto* profile=&input.slots[slot];auto* gamepad=gamepads[slot];
         if(!gamepad || !SDL_GamepadConnected(gamepad))return 0;
         std::uint16_t value=0;
         for(unsigned n=0;n<SDL_GAMEPAD_BUTTON_COUNT;++n)
-            if(SDL_GetGamepadButton(gamepad,static_cast<SDL_GamepadButton>(n)))value|=profile->gamepad_buttons[n];
+            if(SDL_GetGamepadButton(gamepad,static_cast<SDL_GamepadButton>(n)) && !guest_withheld(slot,n))
+                value|=profile->gamepad_buttons[n];
         const auto deadzone=static_cast<int>(profile->deadzone);
         const int x=SDL_GetGamepadAxis(gamepad,SDL_GAMEPAD_AXIS_LEFTX);
         const int y=SDL_GetGamepadAxis(gamepad,SDL_GAMEPAD_AXIS_LEFTY);
@@ -328,6 +392,11 @@ DesktopHost::DesktopHost(const DesktopOptions& options):impl_(std::make_unique<I
     p.effect_settings=options.effect_settings;
     p.windowed_extent={256*options.scale,240*options.scale};
     p.input=options.input_profile.empty() ? default_desktop_input_profile():read_desktop_input_profile(options.input_profile);
+    if(p.input.hotkeys.gamepad_index>=0) {
+        for(unsigned slot=0;slot<p.input.slots.size();++slot)
+            if(p.input.slots[slot].gamepad_index==p.input.hotkeys.gamepad_index)p.hotkey_slot=static_cast<int>(slot);
+        if(p.hotkey_slot<0)throw Fault("desktop gamepad hotkeys require the gamepad of a player slot");
+    }
     p.title=options.title;p.paced=options.paced;
     p.display_mode=options.display_mode;
     p.filter=options.display_filter==DisplayFilter::linear ? SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST;
@@ -358,7 +427,7 @@ bool DesktopHost::poll() {
                 if(!p.gamepads[slot] || event.gbutton.which!=SDL_GetGamepadID(p.gamepads[slot]))continue;
                 ++p.stats.gamepad_events;
                 if(event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN && p.focused && !p.paused &&
-                   event.gbutton.button<SDL_GAMEPAD_BUTTON_COUNT)
+                   event.gbutton.button<SDL_GAMEPAD_BUTTON_COUNT && !p.withheld_at_press(slot,event.gbutton.button))
                     p.pulse(p.gamepad_pending[slot],p.input.slots[slot].gamepad_buttons[event.gbutton.button]);
             }
         }
@@ -366,6 +435,7 @@ bool DesktopHost::poll() {
         else if(event.type==SDL_EVENT_WINDOW_FOCUS_LOST && event.window.windowID==window_id()) {
             if(p.display_backup)cancel_display();
             p.focused=false;p.keys.fill(false);p.pressed.fill(0);p.clear_pending();++p.stats.focus_losses;
+            p.ff_key=false;p.ff_pad=false;
         } else if(event.type==SDL_EVENT_WINDOW_FOCUS_GAINED && event.window.windowID==window_id())p.focused=true;
         else if((event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || event.type==SDL_EVENT_WINDOW_EXPOSED) && event.window.windowID==window_id()) {
             if(event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED)++p.stats.resize_events;
@@ -391,6 +461,13 @@ bool DesktopHost::poll() {
             }
             ++p.stats.keyboard_events;
             const auto key=event.key.scancode;
+            if(key>=0 && key<SDL_SCANCODE_COUNT && p.input.hotkeys.keyboard[key]!=DesktopHotkey::none) {
+                // Hotkey keys are reserved from guest bindings by the profile.
+                const auto action=p.input.hotkeys.keyboard[key];
+                if(action==DesktopHotkey::fast_forward)p.ff_key=event.key.down;
+                else if(event.key.down && !event.key.repeat)p.hotkey_events.push_back(action);
+                continue;
+            }
             if(key>=0 && key<SDL_SCANCODE_COUNT)p.keys[static_cast<unsigned>(key)]=event.key.down;
             if(event.key.down && !event.key.repeat) {
                 std::uint16_t mask=0;
@@ -413,6 +490,7 @@ bool DesktopHost::poll() {
             }
         }
     }
+    p.poll_hotkey_pad();
     p.pressed.fill(0);
     if(p.focused && !p.paused) {
         for(unsigned slot=0;slot<p.input.slots.size();++slot) {
@@ -424,6 +502,31 @@ bool DesktopHost::poll() {
     return !p.quit;
 }
 bool DesktopHost::paused() const{return impl_->paused;}
+bool DesktopHost::fast_forward_held() const{return impl_->focused && (impl_->ff_key || impl_->ff_pad);}
+void DesktopHost::set_speed(unsigned speed) {impl_->pacer.set_speed(speed);}
+const DesktopHotkeys& DesktopHost::hotkeys() const {return impl_->input.hotkeys;}
+void DesktopHost::save_screenshot(const std::string& new_path) {
+    const auto path=std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(new_path.c_str())));
+    if(std::filesystem::exists(path))throw Fault("screenshot output exists");
+    auto frame=readback();
+    auto* surface=SDL_CreateSurfaceFrom(static_cast<int>(frame.width),static_cast<int>(frame.height),
+        SDL_PIXELFORMAT_RGB24,frame.rgb.data(),static_cast<int>(frame.width*3));
+    checked(surface!=nullptr,"wrap screenshot pixels");
+    const bool saved=SDL_SavePNG(surface,new_path.c_str());
+    SDL_DestroySurface(surface);
+    checked(saved,"write screenshot PNG");
+}
+std::vector<DesktopHotkey> DesktopHost::take_hotkeys() {
+    std::vector<DesktopHotkey> events;events.swap(impl_->hotkey_events);return events;
+}
+void DesktopHost::block_held_input() {
+    auto& p=*impl_;p.keys.fill(false);p.pressed.fill(0);p.clear_pending();
+    for(unsigned slot=0;slot<p.gamepads.size();++slot) {
+        auto* pad=p.gamepads[slot];p.blocked_buttons[slot]=0;
+        if(!pad)continue;
+        for(unsigned n=0;n<32;++n)if(SDL_GetGamepadButton(pad,static_cast<SDL_GamepadButton>(n)))p.blocked_buttons[slot]|=1u<<n;
+    }
+}
 std::uint16_t DesktopHost::buttons(unsigned slot) const {
     const auto& p=*impl_;
     if(slot>=p.input.slots.size())throw Fault("desktop input slot out of range");

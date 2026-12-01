@@ -252,6 +252,7 @@ struct DevServer::Impl {
   std::uint16_t bound_port = 0;
   bool paused = false, stepping = false, quit = false, close_after_tx = false, resnapshot = false;
   std::uint64_t target_frame = 0;
+  bool step_rebased = false;  // A host restore moved this step's target (#148).
   DevInstructionWindow instruction_window;
   bool is_paused(std::uint64_t frame) const {
     return paused && !instruction_window.active() && (!stepping || frame>=target_frame);
@@ -393,6 +394,9 @@ struct DevServer::Impl {
             ",\"host\":" + (snapshot.status ? snapshot.status() : "{}");
         if(instruction_window.state!=DevInstructionWindow::State::idle)
           result+=",\"instruction_window\":"+instruction_window.json();
+        // Only a step a host restore rebased reports its target (#148), until the
+        // next step command; every other status is unchanged.
+        if(stepping && step_rebased) result+=",\"step_target\":"+std::to_string(target_frame);
       } else if (cmd == "set_input") {
         fields({"mask", "port"});
         const auto mask = integer("mask", 0, true), port = integer("port", 0);
@@ -508,6 +512,7 @@ struct DevServer::Impl {
         }
         paused = true;
         stepping = true;
+        step_rebased = false;
         target_frame = snapshot.frame + count;
         result = "\"target_frame\":" + std::to_string(target_frame);
       } else if (cmd == "branch_seed" || cmd == "branch_batch" || cmd == "branch_drop") {
@@ -527,6 +532,10 @@ struct DevServer::Impl {
         }
         // Synchronous bounded clone work does not count as idle socket time.
         idle=Clock::now();request_started=idle;
+      } else if (cmd == "hotkey") {
+        fields({"action"});
+        if(!snapshot.host_action) throw std::runtime_error("host actions require the host's opt-in");
+        result="\"hotkey\":"+snapshot.host_action(string("action","",true));
       } else if (cmd == "save_checkpoint" || cmd == "load_checkpoint") {
         fields({"name"});
         if (instruction_window.active() || ((!snapshot.local_paused && !paused) || (stepping && snapshot.frame < target_frame)))
@@ -840,6 +849,13 @@ const std::array<std::uint16_t, 5> &DevServer::input_masks() const {
 void DevServer::restore_input_masks(const std::array<std::uint16_t,5>& masks) {
   for(auto mask:masks) if(mask>4095) throw std::runtime_error("invalid checkpoint remote input");
   impl_->input=masks;
+}
+void DevServer::restored(std::uint64_t old_frame,std::uint64_t new_frame) {
+  auto& p=*impl_;
+  if(p.stepping) {
+    p.target_frame=new_frame+(p.target_frame>old_frame ? p.target_frame-old_frame:0);
+    p.step_rebased=true;
+  }
 }
 bool DevServer::quit_requested() const { return impl_->quit; }
 } // namespace pce

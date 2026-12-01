@@ -772,7 +772,12 @@ class DevClient:
                     policy = _execution_policy(host.get('execution_policy'))
                     if not policy['selected']:
                         raise ValueError('reference advancement requires selected interpreter policy')
-                if current >= target and status["paused"]:
+                # A host restore (a quick load) rebases the step; follow the
+                # server's current target when it reports one.
+                goal = status.get("step_target", target)
+                if type(goal) is not int or goal < 0:
+                    raise ValueError("invalid step target")
+                if current >= goal and status["paused"]:
                     return status
                 time.sleep(min(0.01, max(0, deadline - time.monotonic())))
         except ValueError as error:

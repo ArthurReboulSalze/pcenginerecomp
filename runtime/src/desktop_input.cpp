@@ -136,6 +136,53 @@ struct Parser {
         if(!index)throw Fault("desktop gamepad requires explicit index");
         if(!custom_buttons)default_buttons(slot);
     }
+    DesktopHotkey hotkey(const std::string& name) {
+        if(name=="fast_forward")return DesktopHotkey::fast_forward;
+        if(name=="quick_save")return DesktopHotkey::quick_save;
+        if(name=="quick_load")return DesktopHotkey::quick_load;
+        if(name=="screenshot")return DesktopHotkey::screenshot;
+        throw Fault("unknown desktop hotkey");
+    }
+    void hotkeys() {
+        auto& h=result.hotkeys;
+        object([&](const std::string& section) {
+            if(section=="keyboard") {
+                object([&](const std::string& name) {
+                    const auto action=hotkey(name);take('[');unsigned count=0;
+                    if(maybe(']'))return;
+                    for(;;) {
+                        if(++count>4)throw Fault("at most4 keys per desktop hotkey");
+                        const auto key=SDL_GetScancodeFromName(str().c_str());
+                        if(key==SDL_SCANCODE_UNKNOWN || reserved(key))throw Fault("unknown or reserved desktop hotkey key");
+                        // One namespace with guest keys: a hotkey key never reaches the guest.
+                        if(!assigned_keys.insert(static_cast<unsigned>(key)).second)throw Fault("conflicting desktop hotkey key");
+                        h.keyboard[key]=action;
+                        if(maybe(']'))return;
+                        take(',');
+                    }
+                });
+            } else if(section=="gamepad") {
+                bool index=false,modifier=false;std::set<unsigned> used;
+                object([&](const std::string& name) {
+                    if(name=="index") {h.gamepad_index=static_cast<int>(number(15));index=true;return;}
+                    const auto control=str();unsigned slot=0;
+                    if(control=="lefttrigger" || control=="left_trigger")slot=DesktopHotkeys::left_trigger;
+                    else if(control=="righttrigger" || control=="right_trigger")slot=DesktopHotkeys::right_trigger;
+                    else {
+                        const auto button=named_button(control);
+                        if(button<0 || button>=SDL_GAMEPAD_BUTTON_COUNT)throw Fault("unknown desktop hotkey gamepad control");
+                        slot=static_cast<unsigned>(button);
+                    }
+                    if(!used.insert(slot).second)throw Fault("conflicting desktop hotkey gamepad control");
+                    if(name=="modifier") {
+                        if(slot>=32)throw Fault("the desktop hotkey modifier must be a button");
+                        h.modifier=static_cast<int>(slot);modifier=true;
+                    } else h.gamepad[slot]=hotkey(name);
+                });
+                if(!index || !modifier)throw Fault("desktop gamepad hotkeys require index and modifier");
+            } else throw Fault("unknown desktop hotkey section");
+        });
+    }
     void slot() {
         DesktopInputSlot slot;bool has_port=false,has_keyboard=false,has_gamepad=false;unsigned port=0;
         object([&](const std::string& name) {
@@ -160,7 +207,8 @@ struct Parser {
                     if(count==5)throw Fault("desktop input supports five slots");
                     slot();if(maybe(']'))return;take(',');
                 }
-            } else throw Fault("unknown desktop input profile field");
+            } else if(name=="hotkeys")hotkeys();
+            else throw Fault("unknown desktop input profile field");
         });
         ws();if(pos!=text.size() || !format || !schema || !slots)invalid();
         return result;

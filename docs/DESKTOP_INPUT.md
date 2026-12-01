@@ -81,3 +81,72 @@ Authored tests use SDL's dummy/software renderer and virtual gamepads. They
 check default compatibility, parser refusals, independent five-slot input,
 custom deadzones, tap lifetime, focus/reset behavior and controller ownership
 after disconnect. They do not establish compatibility with every physical pad.
+
+## Hotkeys (#148)
+
+Hotkeys are opt-in. A profile declares them in an optional `hotkeys` object:
+
+```json
+"hotkeys": {
+  "keyboard": {"quick_save": ["F5"], "quick_load": ["F9"], "fast_forward": ["Tab"], "screenshot": ["F12"]},
+  "gamepad": {"index": 0, "modifier": "back", "quick_save": "rightshoulder",
+              "quick_load": "leftshoulder", "fast_forward": "righttrigger", "screenshot": "north"}
+}
+```
+
+**Keyboard.** Hotkey keys share one namespace with guest keys, so a key is
+either a hotkey or a guest binding, never both. Escape, Space and F11 stay
+reserved.
+
+**Gamepad.** A gamepad hotkey is a combination: hold the modifier, then press
+the action's button or trigger. This follows RondoRecomp's controller model,
+and the implementation is our own. The rules:
+
+- The combination's second button never reaches the guest while the modifier
+  is held.
+- The modifier's own guest action, Select when Back is bound to it, reaches the
+  guest only as a tap on a clean release, meaning one with no combination used.
+- Order matters: pressing the action button first and then the modifier does
+  nothing.
+- Triggers act as buttons with hysteresis: pressed past half travel, released
+  below a quarter.
+- The gamepad must be one a player slot uses: `hotkeys.gamepad.index` must equal
+  the `gamepad.index` of some slot.
+
+Key names are SDL scancode names, such as `"Left Shift"`, `"Tab"` or `"F5"`.
+Abbreviations like `"LShift"` are refused.
+
+**Actions.**
+- `fast_forward` runs while held, at `--fast-forward-speed` times real time
+  (2–16, default 4). Audio is muted and its queue cleared, then resumes in step.
+- `quick_save` and `quick_load` use one slot in `--quick-state-dir`.
+- `screenshot` writes a new PNG of the presented frame to `--screenshot-dir`.
+
+Declaring `quick_save` or `quick_load` without a quick-state directory, or
+`screenshot` without a screenshot directory, is refused at start-up. In a
+consumer `presentation` the directories and speed are `quick_state_dir`,
+`screenshot_dir` and `fast_forward_speed`.
+
+**Quick state.** The quick-state slot is a checkpoint, under its own identity
+context. It loads only in the same build and launch recipe, never as a
+developer checkpoint, and not across cheat sets.
+- It is not bound to the BRAM seed, because a load keeps the current BRAM: BRAM
+  is the memory card, not the console. A quick save made in one play session
+  therefore loads in the next, and the session's BRAM export never goes back
+  in time.
+- Saving writes a new file and then replaces the slot, so an interrupted save
+  never damages the slot.
+- A load is performed between dispatch calls. Keys and buttons held through it
+  reach the guest only after release.
+- A development `step_frames` pending across a load counts its remaining frames
+  from the restored frame. Status reports `step_target`, and `DevClient.advance`
+  follows it.
+- A run that quick-loads reports `qualification_evidence: false`.
+- Refused actions are reported in `host_actions.last_error` and are never fatal.
+- Quick state excludes input scripts, captures, traces, firmware verification,
+  the reference tier and offline diagnostics.
+
+The development command `{"cmd":"hotkey","action":"quick_save"}` (or
+`quick_load`, `screenshot`) queues the same action as its key. Status shows
+`host_actions` counts.
+

@@ -72,6 +72,20 @@ class PresentationOptions(unittest.TestCase):
             with self.subTest(bad=str(bad)[:60]), self.assertRaises(ValueError):
                 _presentation_args({'desktop': True}, {'cheats': bad})
 
+    def test_hotkey_outputs_become_host_flags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            states, shots = Path(directory)/'states', Path(directory)/'shots'
+            states.mkdir(); shots.mkdir()
+            self.assertEqual(_presentation_args({'desktop': True}, {
+                'quick_state_dir': states, 'screenshot_dir': str(shots), 'fast_forward_speed': 4}),
+                ['--quick-state-dir', str(states.resolve()), '--screenshot-dir', str(shots.resolve()),
+                 '--fast-forward-speed', '4'])
+            for bad in ({'quick_state_dir': ''}, {'quick_state_dir': Path(directory)/'missing'},
+                        {'screenshot_dir': Path(directory)/'shots'/'x'}, {'fast_forward_speed': 1},
+                        {'fast_forward_speed': 17}, {'fast_forward_speed': True}):
+                with self.subTest(bad=bad), self.assertRaises((ValueError, OSError)):
+                    _presentation_args({'desktop': True}, bad)
+
     def test_existing_presentation_arguments_unchanged(self):
         self.assertEqual(_presentation_args({'desktop': True}, {
             'mode': 'square', 'filter': 'linear', 'shader': 'crt-mask', 'fullscreen': False, 'scale': 2}),

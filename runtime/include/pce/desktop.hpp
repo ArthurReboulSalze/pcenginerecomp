@@ -1,4 +1,6 @@
 #pragma once
+#include <vector>
+#include "pce/desktop_input.hpp"
 #include "pce/video.hpp"
 #include "pce/shader_parameters.hpp"
 #include "pce/presentation_effects.hpp"
@@ -62,6 +64,17 @@ public:
     // Clear host-held keyboard state and pending two-frame taps after a
     // checkpoint restore. Live gamepad state is sampled afresh on next poll.
     void reset_input();
+    // Hotkeys (#148), all opt-in through the input profile. Fast-forward is a
+    // hold; the others are events since the last call, in order.
+    bool fast_forward_held() const;
+    void set_speed(unsigned speed);  // 1 = real time; up to 16.
+    const DesktopHotkeys& hotkeys() const;
+    // Writes the presented frame as a new PNG file (never replaces one).
+    void save_screenshot(const std::string& new_path);
+    std::vector<DesktopHotkey> take_hotkeys();
+    // After a quick load: keys and buttons still held reach the guest only
+    // after release (a held key is re-read only from its next press).
+    void block_held_input();
     bool checkpoint_input_quiescent() const;
     // Publish once per newly completed guest frame. Fresh input pulses survive
     // two such boundaries so same-poll taps span one complete guest frame.

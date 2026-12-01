@@ -1397,7 +1397,7 @@ def _presentation_args(built, presentation, *, renderer=False):
     if presentation is None:
         return []
     shader_keys = SHADER_CONTROLS
-    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "cheats", *shader_keys}, "presentation")
+    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "cheats", "quick_state_dir", "screenshot_dir", "fast_forward_speed", *shader_keys}, "presentation")
     if options and built.get("desktop") is not True:
         raise ValueError("Presentation options require a desktop consumer build")
     args = []
@@ -1431,6 +1431,18 @@ def _presentation_args(built, presentation, *, renderer=False):
             args += ['--display-' + key, str(_integer(options[key], 0, 100, 'display ' + key))]
     if 'cheats' in options:
         args += _cheat_args(options['cheats'])
+    # #148 hotkey outputs; the keys themselves are declared in the input profile.
+    for key, flag in (('quick_state_dir', '--quick-state-dir'), ('screenshot_dir', '--screenshot-dir')):
+        if key in options:
+            value = options[key]
+            if not isinstance(value, (str, Path)) or not str(value):
+                raise ValueError(f'{key} requires a directory path')
+            folder = Path(value).resolve(strict=True)
+            if not folder.is_dir():
+                raise ValueError(f'{key} requires an existing directory')
+            args += [flag, str(folder)]
+    if 'fast_forward_speed' in options:
+        args += ['--fast-forward-speed', str(_integer(options['fast_forward_speed'], 2, 16, 'fast-forward speed'))]
     if 'input_profile' in options:
         value = options['input_profile']
         if not isinstance(value, (str, Path)) or not str(value):

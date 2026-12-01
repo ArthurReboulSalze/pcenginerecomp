@@ -143,6 +143,104 @@ unsigned test_input_profiles() {
     return checks;
 }
 
+// #148: opt-in hotkeys. Keyboard keys are reserved from guest bindings; gamepad
+// hotkeys are modifier combinations (the RondoRecomp-style model): the second
+// button never reaches the guest, and the modifier's own guest action is a tap
+// on a clean release only.
+unsigned test_hotkeys() {
+    unsigned checks=0;Capture profile;profile.path.replace_extension(".json");
+    const auto put=[&](const std::string& value) {
+        std::ofstream file(profile.path,std::ios::binary|std::ios::trunc);file<<value;file.close();
+        require(static_cast<bool>(file),"cannot write authored hotkey profile");
+    };
+    const std::string slot0="[{\"port\":0,\"keyboard\":{\"i\":[\"Z\"]},\"gamepad\":{\"index\":0}}]";
+    const auto with=[&](const std::string& hotkeys) {
+        return "{\"format\":\"pce-desktop-input-1\",\"schema\":1,\"slots\":"+slot0+",\"hotkeys\":"+hotkeys+"}";
+    };
+    for(const auto& bad:std::array<std::string,7>{
+        with("{\"keyboard\":{\"quick_save\":[\"Z\"]}}"),                // A guest key.
+        with("{\"keyboard\":{\"quick_save\":[\"Escape\"]}}"),           // A reserved host key.
+        with("{\"keyboard\":{\"rewind\":[\"F5\"]}}"),                   // Unknown action.
+        with("{\"keyboard\":{\"quick_save\":[\"F5\"],\"quick_load\":[\"F5\"]}}"),
+        with("{\"gamepad\":{\"index\":0,\"quick_save\":\"rightshoulder\"}}"),         // No modifier.
+        with("{\"gamepad\":{\"index\":0,\"modifier\":\"righttrigger\",\"quick_save\":\"back\"}}"),
+        with("{\"gamepad\":{\"index\":0,\"modifier\":\"back\",\"quick_save\":\"back\"}}")}) {
+        put(bad);bool refused=false;
+        try{(void)pce::read_desktop_input_profile(profile.path.string());}catch(const pce::Fault&){refused=true;}
+        require(refused,"a malformed or conflicting hotkey profile was accepted");++checks;
+    }
+    put(with("{\"gamepad\":{\"index\":3,\"modifier\":\"back\",\"quick_save\":\"rightshoulder\"}}"));
+    {bool refused=false;try{pce::DesktopHost host({.hidden=true,.paced=false,.input_profile=profile.path.string()});}
+     catch(const pce::Fault&){refused=true;}
+     require(refused,"hotkeys on a gamepad no player uses were accepted");++checks;}
+
+    SDL_VirtualJoystickDesc descriptor{};SDL_INIT_INTERFACE(&descriptor);
+    descriptor.type=SDL_JOYSTICK_TYPE_GAMEPAD;descriptor.naxes=SDL_GAMEPAD_AXIS_COUNT;descriptor.nbuttons=SDL_GAMEPAD_BUTTON_COUNT;
+    descriptor.button_mask=(1u<<SDL_GAMEPAD_BUTTON_COUNT)-1;descriptor.axis_mask=(1u<<SDL_GAMEPAD_AXIS_COUNT)-1;
+    descriptor.name="Authored hotkey controller";
+    const auto id=SDL_AttachVirtualJoystick(&descriptor);require(id!=0,"cannot attach hotkey controller");
+    auto* stick=SDL_OpenJoystick(id);require(stick!=nullptr,"cannot open hotkey controller");
+    put(with("{\"keyboard\":{\"quick_save\":[\"F5\"],\"quick_load\":[\"F9\"],\"fast_forward\":[\"Tab\"],\"screenshot\":[\"F12\"]},"
+             "\"gamepad\":{\"index\":0,\"modifier\":\"back\",\"quick_save\":\"rightshoulder\",\"quick_load\":\"leftshoulder\","
+             "\"fast_forward\":\"righttrigger\"}}"));
+    {
+        pce::DesktopHost host({.title="Authored hotkeys",.scale=1,.hidden=true,.paced=false,.input_profile=profile.path.string()});
+        host.poll();window_event(host,SDL_EVENT_WINDOW_FOCUS_GAINED);host.poll();
+        using H=pce::DesktopHotkey;
+        const auto button=[&](SDL_GamepadButton b,bool down) {
+            require(SDL_SetJoystickVirtualButton(stick,b,down),"cannot set hotkey button");host.poll();
+        };
+        // Keyboard: events in order, fast-forward while held, none reach the guest.
+        key_event(host,SDL_SCANCODE_F5,true);key_event(host,SDL_SCANCODE_F5,false);
+        key_event(host,SDL_SCANCODE_F12,true);key_event(host,SDL_SCANCODE_F9,true);host.poll();
+        require(host.take_hotkeys()==std::vector<H>{H::quick_save,H::screenshot,H::quick_load} && host.take_hotkeys().empty(),
+                "keyboard hotkey events differ");
+        key_event(host,SDL_SCANCODE_F12,false);key_event(host,SDL_SCANCODE_F9,false);
+        key_event(host,SDL_SCANCODE_TAB,true);host.poll();
+        require(host.fast_forward_held() && host.buttons(0)==0,"keyboard fast-forward not held or leaked to the guest");
+        key_event(host,SDL_SCANCODE_TAB,false);host.poll();require(!host.fast_forward_held(),"fast-forward outlived its key");
+        checks+=3;
+        // Gamepad: Back+RB saves; RB (guest VI) and Back (guest Select) stay out of the guest.
+        button(SDL_GAMEPAD_BUTTON_BACK,true);
+        require(host.buttons(0)==0,"modifier reached the guest while held");
+        button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,true);
+        require(host.take_hotkeys()==std::vector<H>{H::quick_save} && host.buttons(0)==0,"Back+RB did not save, or RB leaked");
+        button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,false);button(SDL_GAMEPAD_BUTTON_BACK,false);
+        require(host.buttons(0)==0,"a used modifier still tapped Select on release");
+        completed_frames(host);
+        // A clean Back press and release is the guest's Select, as a tap.
+        button(SDL_GAMEPAD_BUTTON_BACK,true);button(SDL_GAMEPAD_BUTTON_BACK,false);
+        require(host.buttons(0)==4 && host.take_hotkeys().empty(),"a clean modifier release was not a Select tap");
+        completed_frames(host);
+        // Order matters: LB first, then Back, is not a load.
+        button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,true);require(host.buttons(0)==1024,"LB alone did not reach the guest");
+        completed_frames(host);  // Its press tap expires; the held state remains.
+        button(SDL_GAMEPAD_BUTTON_BACK,true);
+        require(host.take_hotkeys().empty() && host.buttons(0)==0,"LB then Back loaded, or LB leaked during the modifier");
+        button(SDL_GAMEPAD_BUTTON_BACK,false);button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,false);completed_frames(host);
+        // Back + right trigger fast-forwards while held, with trigger hysteresis. Raw virtual
+        // trigger axes span -32768..32767 and map to 0..32767: raw -4000 is about a
+        // 44% press, inside the hold band; raw -32768 is released.
+        button(SDL_GAMEPAD_BUTTON_BACK,true);
+        require(SDL_SetJoystickVirtualAxis(stick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,32767),"cannot press trigger");host.poll();
+        require(host.fast_forward_held(),"Back+RT did not fast-forward");
+        require(SDL_SetJoystickVirtualAxis(stick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,-4000),"cannot ease trigger");host.poll();
+        require(host.fast_forward_held(),"trigger hysteresis released early");
+        require(SDL_SetJoystickVirtualAxis(stick,SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,-32768),"cannot release trigger");host.poll();
+        require(!host.fast_forward_held(),"fast-forward outlived its trigger");
+        button(SDL_GAMEPAD_BUTTON_BACK,false);completed_frames(host);
+        // After a load, held buttons reach the guest only once released and pressed again.
+        button(SDL_GAMEPAD_BUTTON_SOUTH,true);require(host.buttons(0)==1,"South (guest I) did not reach the guest");
+        host.block_held_input();host.poll();require(host.buttons(0)==0,"a button held through a load leaked");
+        button(SDL_GAMEPAD_BUTTON_SOUTH,false);button(SDL_GAMEPAD_BUTTON_SOUTH,true);
+        require(host.buttons(0)==1,"a re-pressed button stayed blocked");
+        button(SDL_GAMEPAD_BUTTON_SOUTH,false);
+        checks+=12;
+    }
+    SDL_CloseJoystick(stick);require(SDL_DetachVirtualJoystick(id),"cannot remove hotkey controller");
+    return checks;
+}
+
 unsigned test_completed_frame_effects() {
     using namespace pce;
     unsigned checks=0;
@@ -574,5 +672,6 @@ int main(int argc,char** argv){try{
     }
     checks+=test_completed_frame_effects();
     checks+=test_input_profiles();
+    checks+=test_hotkeys();
     std::cout<<checks<<" desktop upload/readback/input/pause/output groups passed\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

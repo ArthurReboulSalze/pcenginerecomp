@@ -33,6 +33,8 @@ struct DevSnapshot {
   std::function<void(const std::vector<std::uint8_t>&,
                      const std::vector<std::uint8_t>&)> write_cpu;
   std::function<std::string(const std::string&)> save_checkpoint, load_checkpoint;
+  // #148: queue a host action (quick_save, quick_load, screenshot) as its hotkey would.
+  std::function<std::string(const std::string&)> host_action;
   std::function<std::string()> branch_seed;
   std::function<std::string(const std::string&,const std::vector<std::uint8_t>&)> branch_batch;
   std::function<std::string(const std::string&)> branch_drop;
@@ -78,6 +80,9 @@ public:
   bool paused(std::uint64_t current_frame) const;
   const std::array<std::uint16_t, 5> &input_masks() const;
   void restore_input_masks(const std::array<std::uint16_t,5>&);
+  // A host restore (#148 quick load) moved the guest from old_frame to new_frame:
+  // a pending frame step keeps its remaining count rather than an absolute target.
+  void restored(std::uint64_t old_frame,std::uint64_t new_frame);
   bool quit_requested() const;
   bool instruction_control() const;
   void instruction_boundary(const DevLocation&,std::uint64_t ticks);

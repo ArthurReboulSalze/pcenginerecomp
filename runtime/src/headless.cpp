@@ -274,6 +274,9 @@ int main(int argc, char** argv) {
         const char* audio_timing=nullptr;
         const char* checkpoint_directory=nullptr;
         const char* checkpoint_context=nullptr;
+        const char* quick_state_dir=nullptr;    // #148: one-slot quick save/load
+        const char* screenshot_dir=nullptr;     // #148: screenshot hotkey output
+        const char* fast_forward_speed=nullptr; // #148: hold-to-fast-forward cap
         const char* checkpoint_load=nullptr;
         const char* checkpoint_inspect=nullptr;
         const char* checkpoint_bram_export=nullptr;
@@ -350,6 +353,9 @@ int main(int argc, char** argv) {
             if(name=="--video-output" && !video_mode) video_mode=argv[option+1];
             else if(name=="--checkpoint-dir" && !checkpoint_directory) checkpoint_directory=argv[option+1];
             else if(name=="--checkpoint-context" && !checkpoint_context) checkpoint_context=argv[option+1];
+            else if(name=="--quick-state-dir" && !quick_state_dir) quick_state_dir=argv[option+1];
+            else if(name=="--screenshot-dir" && !screenshot_dir) screenshot_dir=argv[option+1];
+            else if(name=="--fast-forward-speed" && !fast_forward_speed) fast_forward_speed=argv[option+1];
             else if(name=="--checkpoint-load" && !checkpoint_load) checkpoint_load=argv[option+1];
             else if(name=="--checkpoint-inspect" && !checkpoint_inspect) checkpoint_inspect=argv[option+1];
             else if(name=="--checkpoint-bram-export" && !checkpoint_bram_export) checkpoint_bram_export=argv[option+1];
@@ -1090,13 +1096,16 @@ int main(int argc, char** argv) {
         std::filesystem::path checkpoint_root;
         std::string checkpoint_identity;
         std::vector<std::filesystem::path> checkpoint_binaries;
-        const auto compute_checkpoint_identity=[&] {
+        const auto compute_checkpoint_identity=[&](const char* context=nullptr,bool memory_card=true) {
             pce::checkpoint::Writer identity;
-            identity.string("pce-host-checkpoint-identity-v1");identity.string(checkpoint_context);
+            identity.string("pce-host-checkpoint-identity-v1");identity.string(context ? context:checkpoint_context);
             for(const auto& path:checkpoint_binaries) {
                 identity.string(path_utf8(path.filename()));identity.string(pce::detail::file_sha256(path_utf8(path)));
             }
             for(const auto* path:{payload_path,cartridge_path,bios_path,bram_path,toc_path,disc_path,chdr_path,input_path}) {
+                // A quick state keeps the current BRAM on load, so it is not bound
+                // to the session's seed (which changes every launch of a save session).
+                if(path==bram_path && !memory_card) {identity(false);continue;}
                 identity(bool(path));if(path) identity.string(pce::image_sha256(path));
             }
             if(card_data_path) {identity.string("card_data");identity.string(pce::image_sha256(card_data_path));}
@@ -1118,10 +1127,12 @@ int main(int argc, char** argv) {
             if(!cheats.empty())identity.string(cheats.identity());
             return pce::checkpoint_hash(identity.data);
         };
-        if(checkpoint_directory) {
-            if(std::filesystem::is_symlink(utf8_path(checkpoint_directory)))throw pce::Fault("checkpoint directory cannot be a symbolic link");
-            checkpoint_root=std::filesystem::canonical(utf8_path(checkpoint_directory));
-            (void)pce::checkpoint_path(checkpoint_root,"validation.pcec");
+        if(checkpoint_directory || quick_state_dir) {
+            if(checkpoint_directory) {
+                if(std::filesystem::is_symlink(utf8_path(checkpoint_directory)))throw pce::Fault("checkpoint directory cannot be a symbolic link");
+                checkpoint_root=std::filesystem::canonical(utf8_path(checkpoint_directory));
+                (void)pce::checkpoint_path(checkpoint_root,"validation.pcec");
+            }
             std::filesystem::path executable;
 #ifdef _WIN32
             std::wstring path(32768,L'\0');const auto length=GetModuleFileNameW(nullptr,path.data(),static_cast<DWORD>(path.size()));
@@ -1136,8 +1147,23 @@ int main(int argc, char** argv) {
                 if(entry.is_regular_file() && entry.path().extension()==".dll") libraries.push_back(entry.path());
             std::sort(libraries.begin(),libraries.end());
             checkpoint_binaries.insert(checkpoint_binaries.end(),libraries.begin(),libraries.end());
-            checkpoint_identity=compute_checkpoint_identity();
+            if(checkpoint_directory)checkpoint_identity=compute_checkpoint_identity();
         }
+        // Quick state (#148): the player's one slot. Same encoding and binary-bound
+        // identity as developer checkpoints, under its own context, so the two
+        // never cross. A run that quick-loads is never qualification evidence.
+        std::filesystem::path quick_root;std::string quick_identity;
+        if(quick_state_dir) {
+            if(std::filesystem::is_symlink(utf8_path(quick_state_dir)))throw pce::Fault("quick-state directory cannot be a symbolic link");
+            quick_root=std::filesystem::canonical(utf8_path(quick_state_dir));
+            if(!std::filesystem::is_directory(quick_root))throw pce::Fault("--quick-state-dir requires an existing directory");
+            if(input_path || code_capture_path || bus_trace_path || firmware_verify_path || reference_enabled ||
+               boot_state_out || disc_origin_enabled || legacy_recorder || checkpoint_report || checkpoint_bram_export)
+                throw pce::Fault("quick state is a player feature: it excludes input scripts, captures, traces, verification and diagnostics");
+            quick_identity=compute_checkpoint_identity("pce-quick-state-v1",false);
+        }
+        const auto ff_speed=fast_forward_speed ? number(fast_forward_speed):4;
+        if(ff_speed<2 || ff_speed>16)throw pce::Fault("--fast-forward-speed requires 2..16");
 
         const auto validate_checkpoint_recipe=[&](const pce::Cpu& cpu,const pce::CheckpointHostState& state,
                 bool joypad_enabled,const std::array<std::uint16_t,5>& masks) {
@@ -1269,6 +1295,18 @@ int main(int argc, char** argv) {
             .shader_parameters=shader_parameters,
             .effect_settings=effect_settings,
         });
+        {   // Declared hotkeys need their outputs; refuse now, not at the first press.
+            bool wants_state=false,wants_shot=false;
+            auto note=[&](pce::DesktopHotkey h) {
+                wants_state|=h==pce::DesktopHotkey::quick_save || h==pce::DesktopHotkey::quick_load;
+                wants_shot|=h==pce::DesktopHotkey::screenshot;
+            };
+            for(const auto h:host.hotkeys().keyboard)note(h);
+            for(const auto h:host.hotkeys().gamepad)note(h);
+            if(wants_state && !quick_state_dir)throw pce::Fault("quick save/load hotkeys require --quick-state-dir");
+            if(wants_shot && !screenshot_dir)throw pce::Fault("the screenshot hotkey requires --screenshot-dir");
+        }
+        bool fast_forward_held=false;
         std::unique_ptr<pce::AudioHost> audio_device;
         if(audio_enabled) {
             try{audio_device=std::make_unique<pce::AudioHost>(output_rate);}
@@ -1394,7 +1432,7 @@ int main(int argc, char** argv) {
             if(wave)wave->write(samples);
 #ifdef PCE_DESKTOP
             if(audio_device) {
-                audio_device->set_paused(fast_forward || paused());
+                audio_device->set_paused(fast_forward || fast_forward_held || paused());
                 for(std::size_t offset=0;offset<samples.size();) {
                     const auto count=std::min<std::size_t>(samples.size()-offset,4410*2);
                     audio_device->submit(std::span<const std::int16_t>(samples.data()+offset,count));offset+=count;
@@ -1511,6 +1549,102 @@ int main(int argc, char** argv) {
             return reply;
         };
         if(checkpoint_load)(void)load_checkpoint(checkpoint_load);
+        // Host actions (#148): hotkeys or the development "hotkey" command queue
+        // them; the dispatch loop performs them between dispatch calls, where no
+        // dispatcher holds CPU state or a deadline.
+        enum class HostAction {quick_save,quick_load,screenshot};
+        std::vector<HostAction> host_actions;
+        std::uint64_t quick_saves=0,quick_loads=0,screenshots=0;
+        std::string last_host_action_error;
+        const auto quick_host_state=[&] {
+            pce::CheckpointHostState state;
+            for(unsigned slot=0;slot<5;++slot)state.scripted[slot]=static_cast<std::uint16_t>(pressed[slot]);
+            if(dev)state.remote=dev->input_masks();
+            state.input_applied=input_applied;
+            state.memory_requests=memory_write_requests;state.memory_changes=memory_bytes_changed;
+            state.source_wav_frames=wave ? wave->frames():0;state.next_poll=next_poll;
+            if(title_adapter_enabled)state.adapter=pce::CheckpointAdapterState{
+                title_adapter.binding_digest(),title_adapter.checkpoint_state()};
+            return state;
+        };
+        const auto quick_save=[&] {
+            const auto slot=quick_root/"quick.pcec",fresh=quick_root/"quick-new.pcec";
+            std::error_code ignored;std::filesystem::remove(fresh,ignored);  // A stale half-write.
+            (void)pce::save_checkpoint_file(fresh,quick_identity,bus,s,quick_host_state());
+            // Replace the slot only with a complete, closed file.
+#ifdef _WIN32
+            if(!MoveFileExW(fresh.c_str(),slot.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))
+                throw pce::Fault("cannot replace the quick-state slot");
+#else
+            std::filesystem::rename(fresh,slot);
+#endif
+            ++quick_saves;
+        };
+        const auto quick_load=[&] {
+            const auto slot=quick_root/"quick.pcec";
+            if(!std::filesystem::exists(slot))throw pce::Fault("no quick state saved yet");
+            std::optional<pce::CheckpointAdapterBinding> title_binding;
+            if(title_adapter_enabled)title_binding=pce::CheckpointAdapterBinding{
+                title_adapter.binding_digest(),static_cast<std::uint32_t>(title_adapter.checkpoint_state().size())};
+            // Validates the whole file against this build before anything live changes.
+            auto file=pce::load_checkpoint_file(slot,quick_identity,bus,{},title_binding ? &*title_binding:nullptr);
+            // BRAM is the memory card, not the console: keep the current saves,
+            // so a session's BRAM export never goes back in time.
+            std::vector<std::uint8_t> card;
+            if(bus.cd.enabled) {
+                card.resize(2048);
+                for(std::uint32_t i=0;i<2048;++i)card[i]=(*bus.bytes)[bus.backing_address((0xF7u<<13)+i)];
+            }
+            const auto remaining=deadline>s.ticks ? deadline-s.ticks:0;
+            const auto old_frame=bus.vdc.video.sequence();
+            if(dev)dev->restore_input_masks(file.host.remote);
+            bus=std::move(file.machine->bus);s=file.machine->cpu;
+            if(!card.empty() && bus.cd.enabled)bus.load(0xF7u<<13,card.data(),card.size());
+            if(title_adapter_enabled)title_adapter.commit_restore(file.host.adapter->state);
+            for(unsigned slot_index=0;slot_index<5;++slot_index)pressed[slot_index]=file.host.scripted[slot_index];
+            next_poll=file.host.next_poll;
+            deadline=remaining>std::numeric_limits<std::uint64_t>::max()-s.ticks ? std::numeric_limits<std::uint64_t>::max():s.ticks+remaining;
+            cheats.restored();cheat_frame=bus.vdc.video.sequence();
+            if(dev)dev->restored(old_frame,bus.vdc.video.sequence());
+#ifdef PCE_DESKTOP
+            last_presented=std::numeric_limits<std::uint64_t>::max();host.reset_pacing();host.block_held_input();
+            ++presentation_epoch;
+#endif
+            ++quick_loads;
+        };
+        const auto run_host_actions=[&] {
+            auto actions=std::move(host_actions);host_actions.clear();
+            for(const auto action:actions) {
+                // A refused action is reported, never fatal to the player's session.
+                try {
+                    if(action==HostAction::quick_save)quick_save();
+                    else if(action==HostAction::quick_load)quick_load();
+                    else {
+#ifdef PCE_DESKTOP
+                        std::ostringstream name;name<<"screenshot-"<<bus.vdc.video.sequence()<<'-'<<screenshots<<".png";
+                        host.save_screenshot(path_utf8(std::filesystem::canonical(utf8_path(screenshot_dir))/name.str()));
+                        ++screenshots;
+#endif
+                    }
+                    last_host_action_error.clear();
+                } catch(const std::exception& error) {last_host_action_error=error.what();}
+            }
+        };
+        const auto host_actions_json=[&] {
+            std::ostringstream json;
+            json<<"{\"quick_saves\":"<<quick_saves<<",\"quick_loads\":"<<quick_loads<<",\"screenshots\":"<<screenshots
+                <<",\"pending\":"<<host_actions.size()<<",\"last_error\":\"";
+            for(const char c:last_host_action_error)json<<(c=='"' || c==char(92) || c<32 ? ' ':c);  // No JSON escapes needed.
+            json<<"\"}";return json.str();
+        };
+        const auto queue_host_action=[&](HostAction action) {
+            if(action!=HostAction::screenshot && quick_root.empty())throw pce::Fault("quick save/load requires --quick-state-dir");
+            if(action==HostAction::screenshot && !screenshot_dir)throw pce::Fault("screenshots require --screenshot-dir");
+#ifndef PCE_DESKTOP
+            if(action==HostAction::screenshot)throw pce::Fault("screenshots require the desktop host");
+#endif
+            if(host_actions.size()<16)host_actions.push_back(action);
+        };
         BranchPool branch_pool(branches_enabled);
         const auto branch_host_bytes=[&] {
             pce::CheckpointHostState state;
@@ -1751,6 +1885,13 @@ int main(int argc, char** argv) {
         const auto pump=[&] {
 #ifdef PCE_DESKTOP
             if(!host.poll()) host_quit=true;
+            for(const auto hotkey:host.take_hotkeys()) {
+                if(hotkey==pce::DesktopHotkey::quick_save)queue_host_action(HostAction::quick_save);
+                else if(hotkey==pce::DesktopHotkey::quick_load)queue_host_action(HostAction::quick_load);
+                else if(hotkey==pce::DesktopHotkey::screenshot)queue_host_action(HostAction::screenshot);
+            }
+            fast_forward_held=host.fast_forward_held();
+            host.set_speed(fast_forward_held ? static_cast<unsigned>(ff_speed):1);
             if(bus.vdc.video.sequence() && bus.vdc.video.sequence()!=last_presented)publish_frame();
 #ifdef PCE_PORT_RENDERER
             if(seen_resize_events!=host.stats().resize_events) {
@@ -1767,6 +1908,13 @@ int main(int argc, char** argv) {
                     return disc_origin->json(address,length);
                 };
                 snapshot.frame=bus.vdc.video.sequence();snapshot.ticks=s.ticks;
+                snapshot.host_action=[&](const std::string& action) {
+                    if(action=="quick_save")queue_host_action(HostAction::quick_save);
+                    else if(action=="quick_load")queue_host_action(HostAction::quick_load);
+                    else if(action=="screenshot")queue_host_action(HostAction::screenshot);
+                    else throw pce::Fault("hotkey action must be quick_save, quick_load or screenshot");
+                    return std::string("{\"queued\":")+std::to_string(host_actions.size())+"}";
+                };
                 snapshot.frame_ticks=bus.vdc.video.completed_ticks();
                 snapshot.apply_input=apply_buttons;
                 if(legacy_recorder)snapshot.validate_input=[](const std::array<std::uint16_t,5>& masks) {
@@ -1877,6 +2025,7 @@ int main(int argc, char** argv) {
                     json<<"\"desktop\":{";write_presentation_effect_status(json);json<<"},";
 #endif
                     if(!cheats.empty())json<<"\"cheats\":"<<cheats.status_json()<<',';
+                    if(!quick_root.empty() || screenshot_dir)json<<"\"host_actions\":"<<host_actions_json()<<',';
                     json<<"\"debug_memory\":{\"write_enabled\":"<<(memory_write_enabled ? "true":"false")
                         <<",\"write_requests\":"<<memory_write_requests<<",\"bytes_changed\":"<<memory_bytes_changed
                         <<"},\"pc\":"<<s.pc<<",\"native_steps\":"<<s.native_steps<<",\"interpreter_steps\":"<<s.interpreter_steps
@@ -1992,7 +2141,7 @@ int main(int argc, char** argv) {
             // guest PCM or alter the FIR/queue state between save and resume.
             if(!paused())drain_audio();
 #ifdef PCE_DESKTOP
-            if(audio_device)audio_device->set_paused(fast_forward || paused());
+            if(audio_device)audio_device->set_paused(fast_forward || fast_forward_held || paused());
 #endif
             if(wall_limit && std::chrono::steady_clock::now()-wall_start>=std::chrono::seconds(wall_limit)) wall_expired=true;
         };
@@ -2017,6 +2166,7 @@ int main(int argc, char** argv) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
                 if(host_quit || wall_expired) return false;
+                if(!host_actions.empty()) return false;  // Performed by the dispatch loop.
                 apply_script(s.ticks);
                 // The game's IPL handoff: the first instruction from outside the
                 // card's ROM and work RAM (where its own stubs run).
@@ -2088,6 +2238,7 @@ int main(int argc, char** argv) {
             }
             dispatch_started=true;
             for(std::uint64_t i=0; i<max_steps;) {
+                if(!host_actions.empty() && !host_quit && !wall_expired)run_host_actions();
 #ifdef PCE_NATIVE_SPAN
                 if(native_span_option && !reference_selected && !bus_trace && !firmware.any()) {
                     struct BoundaryContext {
@@ -2111,11 +2262,14 @@ int main(int argc, char** argv) {
                     try {status=pce::dispatch_span(bus,s,deadline,tier=="hybrid",span,pce::generated_span);}
                     catch(...) {aggregate();throw;}
                     aggregate();i+=span.completed;
-                    if(host_quit || wall_expired || (span.stopped && !span.completed && status==pce::Exit::executed)) break;
+                    if(host_quit || wall_expired || (span.stopped && !span.completed && status==pce::Exit::executed && host_actions.empty())) break;
                 } else
 #endif
                 {
-                    if(!before_instruction()) break;
+                    if(!before_instruction()) {
+                        if(!host_actions.empty() && !host_quit && !wall_expired)continue;
+                        break;
+                    }
                     const auto n=s.native_steps,interpreted=s.interpreter_steps;
                     const auto aggregate=[&] {
                         if(native_span_option && !reference_selected) {
@@ -2302,7 +2456,10 @@ int main(int argc, char** argv) {
 #endif
         report << "},";
         // A cheat run is never qualification evidence; its presence says so.
-        if(!cheats.empty())report<<"\"cheats\":"<<cheats.status_json()<<",\"qualification_evidence\":false,";
+        if(!cheats.empty())report<<"\"cheats\":"<<cheats.status_json()<<',';
+        if(!quick_root.empty() || screenshot_dir)report<<"\"host_actions\":"<<host_actions_json()<<',';
+        // Cheats or a quick load make a run a player's session, not evidence.
+        if(!cheats.empty() || quick_loads)report<<"\"qualification_evidence\":false,";
         report << "\"development\":{\"enabled\":" << (dev ? "true":"false") << ",\"port\":" << (dev ? dev->port():0)
                   << ",\"memory_write_enabled\":" << (memory_write_enabled ? "true":"false")
                   << ",\"memory_write_requests\":" << memory_write_requests << ",\"memory_bytes_changed\":" << memory_bytes_changed

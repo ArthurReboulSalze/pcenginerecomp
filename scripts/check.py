@@ -51,7 +51,7 @@ native=[]
 native.append([str(args.build.resolve() / ("pce-native-dispatch-tests.exe" if os.name=="nt" else "pce-native-dispatch-tests"))])
 native.append([str(args.build.resolve() / ("pce-disc-origin-tests.exe" if os.name=="nt" else "pce-disc-origin-tests"))])
 native.append([environment["PCE_TEST_HUC6280_PROBE"],"selftest"])
-for suite in ("pce-branch-search-tests", "pce-recorder-profile-tests", "pce-firmware-service-tests", "pce-frame-video-state-tests", "pce-reset-tests", "pce-hucard-tests", "pce-mapper-tests", "pce-arcade-tests", "pce-mirror-tests", "pce-brk-tests", "pce-context-tests", "pce-speed-trace-tests", "pce-cd-decode-tests", "pce-sprite-tests", "pce-vram-latch-tests", "pce-vdc-queue-tests", "pce-timer-tests", "pce-code-capture-tests", "pce-bus-trace-tests"):
+for suite in ("pce-branch-search-tests", "pce-recorder-profile-tests", "pce-firmware-service-tests", "pce-cheat-tests", "pce-frame-video-state-tests", "pce-reset-tests", "pce-hucard-tests", "pce-mapper-tests", "pce-arcade-tests", "pce-mirror-tests", "pce-brk-tests", "pce-context-tests", "pce-speed-trace-tests", "pce-cd-decode-tests", "pce-sprite-tests", "pce-vram-latch-tests", "pce-vdc-queue-tests", "pce-timer-tests", "pce-code-capture-tests", "pce-bus-trace-tests"):
     native.append([str(args.build.resolve() / (suite+(".exe" if os.name=="nt" else "")))])
 binary = args.build.resolve() / ("pce-runtime-tests.exe" if os.name == "nt" else "pce-runtime-tests")
 native.append([str(binary)])

@@ -11,6 +11,7 @@
 #include "pce/bram_export.hpp"
 #include "pce/checkpoint_bram.hpp"
 #include "pce/checkpoint_inspection.hpp"
+#include "pce/cheats.hpp"
 #include "pce/checkpoint_file.hpp"
 #include "pce/checkpoint_continuation.hpp"
 #include "pce/checkpoint_archive.hpp"
@@ -221,6 +222,7 @@ int main(int argc, char** argv) {
         std::cerr << "CD drive timing: [--cd-timing fixed|gear-distance]; fixed is the retained default, distance timing is calibrated only for LBAs 0..333012.\n";
         std::cerr << "Desktop presentation: [--display-mode integer|square|4:3|16:9] [--display-filter nearest|linear] [--display-shader off|sharp|crt|smooth|lcd|mono|crt-mask] [--fullscreen on|off]\n";
         std::cerr << "Software presentation effects: [--display-softness 0..100] [--display-persistence 0..100]\n";
+        std::cerr << "Cheats (#148, never qualification evidence): [--cheat NAME,freeze|once,ADDRESS,HEXBYTES|from:SOURCE:N] repeatable, up to 32; RAM only, written at completed frame boundaries."<<std::endl;
         std::cerr << "Desktop controls: [--input-profile FILE] [--shader-scanline 0..100] [--shader-mask 0..100] [--shader-grid 0..100] [--shader-vignette 0..100] [--shader-brightness 0..200] [--shader-saturation 0..200] [--shader-dedither 0..100]\n";
 #ifdef PCE_PORT_RENDERER
         std::cerr << "Port renderer: [--port-view guest|4:3|16:9|21:9|auto]\n";
@@ -342,6 +344,7 @@ int main(int argc, char** argv) {
         const char* pad_region=nullptr;
         const char* pad_tap=nullptr;
         const char* pad_buttons=nullptr;
+        pce::Cheats cheats;  // #148: repeatable --cheat NAME,MODE,ADDRESS,VALUE
         for(int option=option_start;option<argc;option+=2) {
             const std::string name=argv[option];
             if(name=="--video-output" && !video_mode) video_mode=argv[option+1];
@@ -431,6 +434,7 @@ int main(int argc, char** argv) {
             else if(name=="--joypad-region" && !pad_region) pad_region=argv[option+1];
             else if(name=="--multitap" && !pad_tap) pad_tap=argv[option+1];
             else if(name=="--buttons" && !pad_buttons) pad_buttons=argv[option+1];
+            else if(name=="--cheat") cheats.add(pce::parse_cheat(argv[option+1]));
             else throw pce::Fault("unknown or duplicate optional argument");
         }
         const auto native_span_limit=native_span_option ? number(native_span_option):1;
@@ -951,6 +955,16 @@ int main(int argc, char** argv) {
             bus.load(static_cast<std::uint32_t>(load),payload.data(),payload.size());
         }
         const auto initial_cpu=s;
+        if(!cheats.empty()) {
+            // Cheats change guest RAM: never inside observers or evidence tools.
+            if(code_capture_path || bus_trace_path || firmware_verify_path || disc_origin_enabled || reference_enabled ||
+               boot_state_out || checkpoint_report || checkpoint_bram_export || title_audit_path)
+                throw pce::Fault("cheats exclude captures, traces, verification, reference, boot-state capture and offline diagnostics");
+            if(output_mode!="continuous")
+                throw pce::Fault("cheats are written between completed frames: they require --video-output continuous");
+            cheats.bind(bus);
+        }
+        std::uint64_t cheat_frame=bus.vdc.video.sequence();
         // Guest work retired in this process. A card-data boot starts with the
         // capture run's counts, which this process did not execute (#143).
         const auto retired_here=[&] {
@@ -1096,6 +1110,8 @@ int main(int argc, char** argv) {
             if(reference_enabled)identity.string("pce-reference-capability-v1");
             if(legacy_recorder)identity.string("pce-recorder-profile-pcehawk-2.3.1-v3");
             if(title_adapter.compiled())identity.string(title_adapter.binding_digest());
+            // Cheat checkpoints bind their cheat set: a run without it refuses them.
+            if(!cheats.empty())identity.string(cheats.identity());
             return pce::checkpoint_hash(identity.data);
         };
         if(checkpoint_directory) {
@@ -1482,6 +1498,7 @@ int main(int argc, char** argv) {
             memory_write_requests=file.host.memory_requests;memory_bytes_changed=file.host.memory_changes;
             deadline=s.ticks+tick_allowance;next_poll=file.host.next_poll;
             checkpoint_resumed=true;
+            cheats.restored();cheat_frame=bus.vdc.video.sequence();
             if(disc_origin)disc_origin->reset();
 #ifdef PCE_DESKTOP
             last_presented=std::numeric_limits<std::uint64_t>::max();host.reset_pacing();host.reset_input();
@@ -1822,31 +1839,16 @@ int main(int argc, char** argv) {
                 };
                 if(memory_write_enabled) snapshot.write_memory=[&](std::uint32_t address,const std::vector<std::uint8_t>& data,const std::vector<std::uint8_t>& expected) {
                     if(data.empty() || data.size()>256 || data.size()!=expected.size() || address>=0x200000 || data.size()>0x200000-address) throw pce::Fault("debug memory range out of bounds");
-                    std::array<std::uint64_t,256> changes{};
-                    std::uint64_t changed=0;
-                    // Preflight the complete compare-and-write. Rejected requests
-                    // cannot partially edit RAM, generations, counters or MMIO.
+                    // Preflight the expected bytes; write_guest_ram then checks RAM
+                    // and commits the whole write or none of it.
                     for(std::size_t i=0;i<data.size();++i) {
-                        const auto pa=address+i;
+                        const auto pa=static_cast<std::uint32_t>(address+i);
                         if(bus.kind[pa>>13]!=pce::BankKind::ram) throw pce::Fault("debug memory writes require RAM; ROM/MMIO/BRAM/unmapped rejected");
-                        const auto backing=bus.backing_address(static_cast<std::uint32_t>(pa));
-                        if((*bus.bytes)[backing]!=expected[i]) throw pce::Fault("debug memory expected bytes mismatch");
-                        if((*bus.bytes)[backing]!=data[i]) {
-                            ++changed;
-                            if(bus.work_ram_mirrors && (backing>>13)==0xF8)
-                                for(unsigned alias=0xF8;alias<=0xFB;++alias) ++changes[alias];
-                            else if(bus.hucard_profile==pce::HuCardProfile::populous && pa>=0x80000 && pa<0xC0000)
-                                for(unsigned alias=0x40+(unsigned(pa>>13)&3);alias<0x60;alias+=4) ++changes[alias];
-                            else ++changes[pa>>13];
-                        }
+                        if((*bus.bytes)[bus.backing_address(pa)]!=expected[i]) throw pce::Fault("debug memory expected bytes mismatch");
                     }
-                    if(memory_write_requests==std::numeric_limits<std::uint64_t>::max() || changed>std::numeric_limits<std::uint64_t>::max()-memory_bytes_changed) throw pce::Fault("debug memory counter overflow");
-                    for(unsigned bank=0;bank<256;++bank)
-                        if(changes[bank]>std::numeric_limits<std::uint64_t>::max()-bus.generation[bank]) throw pce::Fault("debug memory generation overflow");
-                    for(std::size_t i=0;i<data.size();++i)
-                        (*bus.bytes)[bus.backing_address(static_cast<std::uint32_t>(address+i))]=data[i];
+                    if(memory_write_requests==std::numeric_limits<std::uint64_t>::max() || data.size()>std::numeric_limits<std::uint64_t>::max()-memory_bytes_changed) throw pce::Fault("debug memory counter overflow");
+                    const auto changed=pce::write_guest_ram(bus,address,data);
                     if(disc_origin)disc_origin->invalidate(address,data.size());
-                    for(unsigned bank=0;bank<256;++bank) bus.generation[bank]+=changes[bank];
                     ++memory_write_requests; memory_bytes_changed+=changed;
 #ifdef PCE_DESKTOP
                     if(changed)++presentation_epoch;
@@ -1870,6 +1872,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_DESKTOP
                     json<<"\"desktop\":{";write_presentation_effect_status(json);json<<"},";
 #endif
+                    if(!cheats.empty())json<<"\"cheats\":"<<cheats.status_json()<<',';
                     json<<"\"debug_memory\":{\"write_enabled\":"<<(memory_write_enabled ? "true":"false")
                         <<",\"write_requests\":"<<memory_write_requests<<",\"bytes_changed\":"<<memory_bytes_changed
                         <<"},\"pc\":"<<s.pc<<",\"native_steps\":"<<s.native_steps<<",\"interpreter_steps\":"<<s.interpreter_steps
@@ -2045,6 +2048,18 @@ int main(int argc, char** argv) {
         };
         const auto after_instruction=[&]() {
                 finish_capture();
+                if(!cheats.empty() && bus.vdc.video.sequence()!=cheat_frame) {
+                    // A guest frame just completed: write before the next one runs.
+                    cheat_frame=bus.vdc.video.sequence();
+                    cheats.frame_boundary(bus,[&](std::uint32_t address,std::span<const std::uint8_t> data) {
+                        const auto changed=pce::write_guest_ram(bus,address,data);
+                        if(changed && disc_origin)disc_origin->invalidate(address,data.size());
+#ifdef PCE_DESKTOP
+                        if(changed)++presentation_epoch;
+#endif
+                        return changed;
+                    });
+                }
 #ifdef PCE_TITLE_ADAPTER
                 if(title_pending) {
                     const auto pending=*title_pending;title_pending.reset();
@@ -2281,7 +2296,10 @@ int main(int argc, char** argv) {
                   << ',';
         write_presentation_effect_status(report);
 #endif
-        report << "},\"development\":{\"enabled\":" << (dev ? "true":"false") << ",\"port\":" << (dev ? dev->port():0)
+        report << "},";
+        // A cheat run is never qualification evidence; its presence says so.
+        if(!cheats.empty())report<<"\"cheats\":"<<cheats.status_json()<<",\"qualification_evidence\":false,";
+        report << "\"development\":{\"enabled\":" << (dev ? "true":"false") << ",\"port\":" << (dev ? dev->port():0)
                   << ",\"memory_write_enabled\":" << (memory_write_enabled ? "true":"false")
                   << ",\"memory_write_requests\":" << memory_write_requests << ",\"memory_bytes_changed\":" << memory_bytes_changed
                   << "}}\n";

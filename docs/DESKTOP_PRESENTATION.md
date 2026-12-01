@@ -92,6 +92,54 @@ Dedither works on the frame the desktop uploads:
 It changes presentation only. Guest state, captures and checkpoints are
 unaffected.
 
+## Cheats
+
+A consumer can declare cheats: guest RAM writes the host makes between
+completed frames. Cheats are a player's choice, never qualification evidence.
+
+- A run with cheats reports them, as `cheats: {name: {mode, writes,
+  bytes_changed}}` and `qualification_evidence: false`, in its final report and
+  TCP status.
+- Its checkpoints bind the cheat set, so a run without the same cheats refuses
+  to load them. Quick saves made under one cheat set therefore load only under
+  that set.
+- Saves written by the game itself (BRAM) are ordinary saves.
+
+In a consumer `presentation`:
+
+```python
+"cheats": [
+    {"name": "gold", "mode": "freeze", "address": 0x1F0D16, "bytes": [0x0F, 0x27]},
+    {"name": "hp", "mode": "freeze", "address": 0x1F0D18, "from": {"address": 0x1F0D1E, "size": 2}},
+    {"name": "ring", "mode": "once", "address": 0x1F0D23, "bytes": [0xFF]},
+]
+```
+
+The fields:
+
+- `mode`: `freeze` writes at every frame boundary; `once` writes at the first
+  boundary after boot or a checkpoint restore.
+- `address`: a **physical** address, not a logical one. Work RAM is bank `$F8`,
+  so logical `$2000`–`$3FFF` (with MPR1 = `$F8`) is physical `$1F0000`–`$1F1FFF`,
+  and logical `$2D18` is `$1F0D18`. That is `$1F0000 + (logical - $2000)`, not
+  `$1F0000 + logical`.
+- `bytes`: 1–4 bytes, written in memory order.
+- `from`: in place of `bytes`, copies `size` bytes from another RAM address at
+  each write. This is how "HP = max HP" works.
+
+Each entry becomes a host flag, `--cheat NAME,MODE,ADDRESS,HEXBYTES` or
+`--cheat NAME,MODE,ADDRESS,from:SOURCE:N`. The flag can repeat, up to 32 cheats.
+
+The host refuses:
+
+- targets or sources outside RAM (ROM, I/O, BRAM, unmapped);
+- cheats without continuous video, since there would be no frame boundaries;
+- cheats combined with captures, traces, firmware verification, the reference
+  tier, boot-state capture or offline diagnostics.
+
+Writes go through the same guarded path as development-server memory writes,
+which advances the bank generations, so native code guards see the change.
+
 `--input-profile FILE` selects validated bindings for up to five guest ports.
 [Input profiles](DESKTOP_INPUT.md)
 

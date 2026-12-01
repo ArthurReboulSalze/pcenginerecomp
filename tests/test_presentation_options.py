@@ -55,6 +55,23 @@ class PresentationOptions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 _presentation_args({'desktop': False}, {'brightness': 50})
 
+    def test_declared_cheats_become_host_flags(self):
+        cheats = [dict(name='gold', mode='freeze', address=0x1F2D16, bytes=[0x0F, 0x27]),
+                  dict(name='hp', mode='freeze', address=0x1F2D18, **{'from': dict(address=0x1F2D1E, size=2)}),
+                  dict(name='ring', mode='once', address=0x1F2D23, bytes=[255])]
+        self.assertEqual(_presentation_args({'desktop': True}, {'cheats': cheats}),
+            ['--cheat', 'gold,freeze,1F2D16,0F27', '--cheat', 'hp,freeze,1F2D18,from:1F2D1E:2',
+             '--cheat', 'ring,once,1F2D23,FF'])
+        good = dict(name='gold', mode='freeze', address=0x1F2D16, bytes=[1])
+        for bad in ([], 'gold', [good, good], [dict(good, name='bad name')], [dict(good, mode='hold')],
+                    [dict(good, address=0x200000)], [dict(good, bytes=[])], [dict(good, bytes=[1, 2, 3, 4, 5])],
+                    [dict(good, bytes=[256])], [dict(good, bytes=[True])], [dict(good, address=0x1FFFFF, bytes=[1, 2])],
+                    [dict(good, **{'from': dict(address=0x1F0000, size=1)})],
+                    [dict(name='x', mode='once', address=0x1F0000, **{'from': dict(address=0x1F0000, size=5)})],
+                    [dict(good, extra=1)], [good] * 33):
+            with self.subTest(bad=str(bad)[:60]), self.assertRaises(ValueError):
+                _presentation_args({'desktop': True}, {'cheats': bad})
+
     def test_existing_presentation_arguments_unchanged(self):
         self.assertEqual(_presentation_args({'desktop': True}, {
             'mode': 'square', 'filter': 'linear', 'shader': 'crt-mask', 'fullscreen': False, 'scale': 2}),

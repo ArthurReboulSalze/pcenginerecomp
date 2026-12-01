@@ -1347,11 +1347,47 @@ def compare_checkpoint_inspections(left, right, output, *, expected_left_receipt
         expected_right_receipt_sha256=expected_right_receipt_sha256,policy=policy)
 
 
+def _cheat_args(cheats):
+    """Declared cheats (#148) as host --cheat flags; never qualification evidence.
+
+    Each is {name, mode: freeze|once, address, bytes: [1-4 ints]} or, in place
+    of bytes, {from: {address, size: 1-4}} to copy another RAM value. The host
+    refuses targets or sources outside RAM when it binds them to the machine.
+    """
+    if type(cheats) is not list or not 1 <= len(cheats) <= 32:
+        raise ValueError("cheats requires a list of 1-32 cheats")
+    args, names = [], set()
+    for cheat in cheats:
+        _table(cheat, {"name", "mode", "address"}, {"bytes", "from"}, "cheat")
+        name = cheat["name"]
+        if type(name) is not str or not re.fullmatch(r"[A-Za-z0-9_-]{1,32}", name) or name in names:
+            raise ValueError("cheat names are distinct, 1-32 of A-Z a-z 0-9 _ -")
+        names.add(name)
+        _choice(cheat["mode"], ("freeze", "once"), "cheat mode")
+        address = _integer(cheat["address"], 0, 0x1FFFFF, "cheat address")
+        if ("bytes" in cheat) == ("from" in cheat):
+            raise ValueError("A cheat has exactly one of bytes or from")
+        if "bytes" in cheat:
+            data = cheat["bytes"]
+            if type(data) is not list or not 1 <= len(data) <= 4:
+                raise ValueError("cheat bytes are a list of 1-4 bytes")
+            value = "".join(f"{_integer(byte, 0, 255, 'cheat byte'):02X}" for byte in data)
+            size = len(data)
+        else:
+            source = _table(cheat["from"], {"address", "size"}, name="cheat source")
+            size = _integer(source["size"], 1, 4, "cheat source size")
+            value = f"from:{_integer(source['address'], 0, 0x1FFFFF, 'cheat source address'):06X}:{size}"
+        if address + size > 0x200000:
+            raise ValueError("cheat runs past the physical address space")
+        args += ["--cheat", f"{name},{cheat['mode']},{address:06X},{value}"]
+    return args
+
+
 def _presentation_args(built, presentation, *, renderer=False):
     if presentation is None:
         return []
     shader_keys = SHADER_CONTROLS
-    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", *shader_keys}, "presentation")
+    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "cheats", *shader_keys}, "presentation")
     if options and built.get("desktop") is not True:
         raise ValueError("Presentation options require a desktop consumer build")
     args = []
@@ -1383,6 +1419,8 @@ def _presentation_args(built, presentation, *, renderer=False):
     for key in ('softness', 'persistence'):
         if key in options:
             args += ['--display-' + key, str(_integer(options[key], 0, 100, 'display ' + key))]
+    if 'cheats' in options:
+        args += _cheat_args(options['cheats'])
     if 'input_profile' in options:
         value = options['input_profile']
         if not isinstance(value, (str, Path)) or not str(value):

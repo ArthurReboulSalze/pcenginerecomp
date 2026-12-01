@@ -235,7 +235,10 @@ void AudioOutput::advance_to(Bus& bus,std::uint64_t ticks) {
         next_tick_+=delta;
     }
     devices(bus,ticks);
-    if(!bus.cd.audio_enabled)silent_source_to(audio,ticks);
+    // Without CD hardware the disabled source only moves between two 44.1 kHz edges: until the next one,
+    // silent_source_to would write back the phase it already holds.
+    const bool same_edge=!bus.cd.enabled && ticks>=audio.sample_ticks && ticks<audio.sample_next_tick;
+    if(!bus.cd.audio_enabled && !same_edge)silent_source_to(audio,ticks);
     audio.source_cursor.observe(bus.cd);
     if(enabled && timing()==AudioTiming::legacy)cd_cache_->legacy_cursor.observe(bus.cd);
     audio.sample_clock_ticks=ticks;

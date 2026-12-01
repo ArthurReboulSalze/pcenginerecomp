@@ -74,6 +74,7 @@ bool pce::render_desktop_frame(const pce::DesktopFrameInput& input, pce::VideoFr
     output.rgb.resize(output.width * output.height * 3);
     draw_room(output, camera);
     draw_player(output, player - camera);
-    draw_hud(output, player);
+    // A declared renderer setting (#155): the launcher passes hud=0 to hide the HUD.
+    if (input.setting("hud").value_or(1)) draw_hud(output, player);
     return true;
 }

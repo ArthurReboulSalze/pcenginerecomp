@@ -1397,7 +1397,7 @@ def _presentation_args(built, presentation, *, renderer=False):
     if presentation is None:
         return []
     shader_keys = SHADER_CONTROLS
-    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "cheats", "quick_state_dir", "screenshot_dir", "fast_forward_speed", *shader_keys}, "presentation")
+    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "port_settings", "port_files", "cheats", "quick_state_dir", "screenshot_dir", "fast_forward_speed", *shader_keys}, "presentation")
     if options and built.get("desktop") is not True:
         raise ValueError("Presentation options require a desktop consumer build")
     args = []
@@ -1407,6 +1407,12 @@ def _presentation_args(built, presentation, *, renderer=False):
         if not renderer:
             raise ValueError("port_view requires a consumer [port_renderer]")
         args += ["--port-view", options["port_view"]]
+    if options.get("port_view", "guest") != "guest":
+        # #155: a renderer's declared settings, validated here, defaults filled in.
+        from .port_renderer import launch_args
+        args += launch_args(renderer if isinstance(renderer, dict) else {}, options.get("port_settings"), options.get("port_files"))
+    elif "port_settings" in options or "port_files" in options:
+        raise ValueError("port_settings and port_files require a port_view other than guest")
     if "mode" in options:
         _choice(options["mode"], ("integer", "square", "4:3", "16:9"), "display mode")
         args += ["--display-mode", options["mode"]]
@@ -1486,11 +1492,11 @@ def prepare_launch(descriptor: Path, build_dir: Path, *, allow_revision_override
             raise ValueError('Continuation receipt selects a different destination consumer')
         if presentation:
             continued,built,_,_=_verified_package(descriptor,build_dir)
-            result['command']+=_presentation_args(built,presentation,renderer='port_renderer' in continued['config'])
+            result['command']+=_presentation_args(built,presentation,renderer=continued['config'].get('port_renderer',False))
         return result
     checked, built, binary, receipt_sha = _verified_package(descriptor, build_dir,
         allow_revision_override=allow_revision_override)
-    display_args = _presentation_args(built, presentation, renderer='port_renderer' in checked['config'])
+    display_args = _presentation_args(built, presentation, renderer=checked['config'].get('port_renderer', False))
     destinations = {}
     for role, value, label in (('code_capture', code_capture, 'Code capture'),
                                ('bus_trace', bus_trace, 'Bus trace'),('title_audit',title_audit,'Title audit'),

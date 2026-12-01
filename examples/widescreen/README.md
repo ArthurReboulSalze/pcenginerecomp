@@ -39,6 +39,8 @@ Produce a complete RGB24 frame in the reusable output buffer. Return false
 to use the guest image, for example while your renderer's game state is loading.
 
 `--port-view guest|4:3|16:9|21:9|auto` selects the callback and aspect on these builds.
+A renderer can also declare settings the player picks at launch; this one hides its HUD
+with `--port-setting hud=0`. See [renderer settings](../../docs/PORT_RENDER_LAYERS.md#renderer-settings).
 Use `input.camera_width(height, minimum, maximum)` to size a square-pixel view
 within your room bounds. Height and widths are logical camera pixels.
 The port views default to square-pixel fit. `--display-mode` can still

@@ -464,6 +464,39 @@ int main(int argc,char** argv){try{
         require(DesktopFrameInput(bus,PortView::adaptive,{1200,360}).camera_width(180,240,512)==512 &&
                 DesktopFrameInput(bus,PortView::adaptive,{600,800}).camera_width(180,240,512)==240,
                 "adaptive camera did not respect scene bounds");
+        // #155: declared renderer settings as the host parses and hands them over.
+        pce::PortSettings settings;
+        require(DesktopFrameInput(bus,PortView::sixteen_nine).setting("hd")==std::nullopt &&
+                !DesktopFrameInput(bus,PortView::sixteen_nine).file("art"),"settings appeared without a settings view");
+        settings.add_setting("hd=1");settings.add_setting("strength=-5");settings.add_setting("big=9223372036854775807");
+        const auto art_path=std::filesystem::temp_directory_path()/"pce-desktop-tests-port-file.bin";
+        std::ofstream(art_path,std::ios::binary)<<"art";
+        const std::string self=art_path.string();
+        settings.add_file("art="+self);
+        const DesktopFrameInput input(bus,PortView::sixteen_nine,{},0,0,&settings);
+        require(input.setting("hd")==1 && input.setting("strength")==-5 && input.setting("big")==std::numeric_limits<std::int64_t>::max() &&
+                input.setting("missing")==std::nullopt && input.file("art") && *input.file("art")==self && !input.file("hd"),
+                "renderer settings differ from the launch");
+        for(const char* bad:{"hd=0" /* duplicate */,"hd","=1","Hd=1","1hd=1","hd=","hd=01","hd=+1","hd=-0","hd=1x","hd=9223372036854775808",
+                             "a_very_long_setting_name_over_32c=1"}) {
+            pce::PortSettings copy=settings;
+            bool refused=false;
+            try{copy.add_setting(bad);}catch(const pce::Fault&){refused=true;}
+            require(refused,(std::string("accepted bad --port-setting ")+bad).c_str());
+        }
+        for(const std::string bad:{std::string("art=")+self,std::string("other=no-such-file.bin"),std::string("other="),
+                                   std::string("other=.")}) {
+            pce::PortSettings copy=settings;
+            bool refused=false;
+            try{copy.add_file(bad);}catch(const pce::Fault&){refused=true;}
+            require(refused,("accepted bad --port-file "+bad).c_str());
+        }
+        std::filesystem::remove(art_path);
+        pce::PortSettings full;
+        for(int index=0;index<32;++index)full.add_setting("s"+std::to_string(index)+"=0");
+        bool refused=false;
+        try{full.add_setting("extra=0");}catch(const pce::Fault&){refused=true;}
+        require(refused,"accepted a 33rd port setting");
     }
     // No device/BIOS/retail dependency: SDL's software/dummy path exercises the
     // same upload/readback and host event code used by the optional desktop.

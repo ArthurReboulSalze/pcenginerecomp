@@ -1,4 +1,18 @@
-# Current status — 29 November 2026
+# Current status — 1 December 2026
+
+## Declared port-renderer settings (#155)
+
+A port renderer can declare up to 32 integer settings and 16 owner-supplied
+files under `[port_renderer]`; `prepare_launch` validates the player's choice
+and the renderer reads it with `input.setting()` / `input.file()`. See
+[PORT_RENDER_LAYERS.md](PORT_RENDER_LAYERS.md#renderer-settings). Host-only:
+guest execution, checkpoints and identities are unchanged. Test scope: the
+declaration, preparation and launch checks (Python), host argument parsing and
+the renderer accessors (desktop suite), and one manual run of the widescreen
+example on Windows, where `hud=0` removed all 1,148 HUD pixels, `status`
+listed the settings and file names, and five malformed launches were refused.
+The gate does not compile a host with a port renderer, so that host path is
+covered only by that manual build.
 
 ## System Card routine replacement, milestone 2: device timing and VDC routines
 

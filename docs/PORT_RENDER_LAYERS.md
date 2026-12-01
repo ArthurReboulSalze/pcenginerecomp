@@ -152,3 +152,51 @@ builds (`PORT_RENDERER`); headless packages keep the binding but cannot present 
 port view. At launch, `presentation={"port_view": "16:9"}` (or `guest`, `4:3`,
 `21:9`, `auto`) adds `--port-view` and is refused without a desktop build and a
 declared renderer.
+
+## Renderer settings
+
+A renderer can declare settings the player chooses at launch, such as an
+optional HD layer or its strength. Declare them beside the source, in the
+recipe or the descriptor:
+
+```toml
+[port_renderer]
+source = "renderer/render.cpp"
+files = ["hd_pack"]                       # up to 16 owner-supplied files
+
+[port_renderer.settings]                  # up to 32 integer settings
+hd = { min = 0, max = 1, default = 1 }
+dedither = { min = 0, max = 100, default = 0 }
+```
+
+Names are 1–32 characters of `a-z`, `0-9` and `_`, starting with a letter.
+Preparation copies the declaration into the descriptor, and verification
+refuses a malformed one (a default outside its range, a duplicate name).
+
+At launch, `presentation={"port_view": "16:9", "port_settings": {"hd": 1},
+"port_files": {"hd_pack": path}}` is checked against the declaration. Unknown
+names, out-of-range values and missing files are refused, as is either key
+without a port view. Every declared setting is passed, with its default when
+not chosen, as `--port-setting NAME=INTEGER`; each chosen file as
+`--port-file NAME=PATH`. The host refuses malformed or duplicate arguments,
+files that do not exist, and settings without a port view.
+
+The renderer reads them from its input:
+
+```cpp
+const bool hd = input.setting("hd").value_or(1);   // nullopt: host run directly
+if (const std::string* pack = input.file("hd_pack")) { /* load once, cache */ }
+```
+
+`setting` returns `nullopt` and `file` returns `nullptr` when the host was
+started without them, for example run by hand rather than through
+`prepare_launch`. Use the declared default then. Files are not read by the
+toolkit; a renderer that cannot load one should keep working without it.
+
+Settings are host-only. They never reach guest state, checkpoints or build
+identity, so changing one needs no rebuild. TCP `status` and the final report
+list them under `port_renderer` as `settings` (name to value) and `files`
+(names only; the paths are the owner's and are not reported).
+
+The [widescreen example](../examples/widescreen/README.md) hides its HUD with
+`--port-setting hud=0`.

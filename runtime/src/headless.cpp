@@ -211,7 +211,8 @@ int main(int argc, char** argv) {
     const bool reset_boot=system_card_boot || hucard_boot;
     const int option_start=reset_boot ? 7:8;
 #ifdef PCE_PORT_RENDERER
-    constexpr int max_option_args=104;
+    // Plus up to 32 --port-setting and 16 --port-file pairs (#155).
+    constexpr int max_option_args=104+2*(32+16);
 #elif defined(PCE_DESKTOP)
     constexpr int max_option_args=102;
 #else
@@ -225,7 +226,7 @@ int main(int argc, char** argv) {
         std::cerr << "Cheats (#148, never qualification evidence): [--cheat NAME,freeze|once,ADDRESS,HEXBYTES|from:SOURCE:N] repeatable, up to 32; RAM only, written at completed frame boundaries."<<std::endl;
         std::cerr << "Desktop controls: [--input-profile FILE] [--shader-scanline 0..100] [--shader-mask 0..100] [--shader-grid 0..100] [--shader-vignette 0..100] [--shader-brightness 0..200] [--shader-saturation 0..200] [--shader-dedither 0..100]\n";
 #ifdef PCE_PORT_RENDERER
-        std::cerr << "Port renderer: [--port-view guest|4:3|16:9|21:9|auto]\n";
+        std::cerr << "Port renderer: [--port-view guest|4:3|16:9|21:9|auto] [--port-setting NAME=INTEGER]... (up to 32) [--port-file NAME=PATH]... (up to 16); settings require a port view\n";
 #endif
         std::cerr << "CD subchannels: [--cd-subchannel synthesized|captured-q]; captured-q requires original raw P-W media and keeps the existing BRAM port profile.\n";
         std::cerr << "Code capture: [--capture-profile legacy|extended]; default legacy keeps schema1/65536 identities. Extended writes framed schema2 JSONL and permits --capture-limit 1..1048576; requires --code-capture.\n";
@@ -300,6 +301,7 @@ int main(int argc, char** argv) {
         std::array<const char*,7> shader_controls{};
 #ifdef PCE_PORT_RENDERER
         const char* port_view_arg=nullptr;
+        pce::PortSettings port_settings;
 #endif
         const char* fullscreen=nullptr;
         const char* unthrottled=nullptr;
@@ -413,6 +415,8 @@ int main(int argc, char** argv) {
             else if(name=="--shader-dedither" && !shader_controls[6]) shader_controls[6]=argv[option+1];
 #ifdef PCE_PORT_RENDERER
             else if(name=="--port-view" && !port_view_arg) port_view_arg=argv[option+1];
+            else if(name=="--port-setting") port_settings.add_setting(argv[option+1]);
+            else if(name=="--port-file") port_settings.add_file(argv[option+1]);
 #endif
             else if(name=="--fullscreen" && !fullscreen) fullscreen=argv[option+1];
             else if(name=="--unthrottled" && !unthrottled) unthrottled=argv[option+1];
@@ -693,6 +697,13 @@ int main(int argc, char** argv) {
         else if(view_name=="auto")port_view=pce::PortView::adaptive;
         else if(view_name!="guest")throw pce::Fault("--port-view requires guest, 4:3, 16:9, 21:9 or auto");
         if(port_view && !display_mode)presentation=pce::DisplayMode::square;
+        if(!port_view && !port_settings.empty())throw pce::Fault("--port-setting and --port-file require --port-view other than guest");
+        if(!port_settings.empty()) {
+            std::cerr<<"Port renderer settings:";
+            for(const auto& [setting,value]:port_settings.values)std::cerr<<' '<<setting<<'='<<value;
+            for(const auto& entry:port_settings.files)std::cerr<<' '<<entry.first<<"=<file>";
+            std::cerr<<std::endl;
+        }
 #endif
         const std::string filter=display_filter ? display_filter:"nearest";
         if(filter!="nearest" && filter!="linear")throw pce::Fault("--display-filter requires nearest or linear");
@@ -1331,7 +1342,16 @@ int main(int argc, char** argv) {
             std::ostringstream json;
             json<<"{\"view\":\""<<names[static_cast<unsigned>(*port_view)]<<"\",\"published\":"<<port_published
                 <<",\"fallback\":"<<port_fallback<<",\"last_width\":"<<port_last_width<<",\"last_height\":"<<port_last_height
-                <<",\"last_published\":"<<(port_last_published?"true":"false")<<'}';
+                <<",\"last_published\":"<<(port_last_published?"true":"false");
+            // Names are [a-z0-9_] (validated), so they need no JSON escapes.
+            // File paths are not reported: they are the owner's private paths.
+            json<<",\"settings\":{";
+            bool first=true;
+            for(const auto& [setting,value]:port_settings.values){json<<(first?"":",")<<'"'<<setting<<"\":"<<value;first=false;}
+            json<<"},\"files\":[";
+            first=true;
+            for(const auto& entry:port_settings.files){json<<(first?"":",")<<'"'<<entry.first<<'"';first=false;}
+            json<<"]}";
             return json.str();
         };
         std::uint64_t seen_resize_events=0;
@@ -1344,7 +1364,7 @@ int main(int argc, char** argv) {
 #ifdef PCE_PORT_RENDERER
             if(port_view) {
                 rendered_drawable=host.drawable_size();
-                const bool published=pce::render_desktop_frame({bus,*port_view,rendered_drawable,presentation_epoch,s.ticks},port_frame);
+                const bool published=pce::render_desktop_frame({bus,*port_view,rendered_drawable,presentation_epoch,s.ticks,&port_settings},port_frame);
                 if(published)frame=&port_frame;
                 if(advanced) {  // Redraws of the same guest frame are not counted.
                     ++(published ? port_published:port_fallback);port_last_published=published;

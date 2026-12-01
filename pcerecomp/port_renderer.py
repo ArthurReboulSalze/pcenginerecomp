@@ -3,7 +3,12 @@
 A port renderer is consumer C++ implementing pce::render_desktop_frame. It is
 compiled only into desktop builds (CMake PORT_RENDERER). Its sources are a closed,
 hash-bound directory: exactly one C++ source plus at most 64 explicit headers,
-the same discipline as title adapters, without a settings manifest.
+the same discipline as title adapters.
+
+A renderer may also declare player-chosen settings (#155): up to 32 integer
+settings, {min, max, default} each, and up to 16 named owner-supplied files.
+prepare_launch validates the choice against the declaration and passes them to
+the desktop host, which hands them to the renderer through DesktopFrameInput.
 """
 from __future__ import annotations
 
@@ -13,12 +18,71 @@ import os
 from pathlib import Path
 import re
 
-from .title_adapter import _fields, _read, MAX_GRAPH_BYTES
+from .title_adapter import _fields, _integer, _read, MAX_GRAPH_BYTES, MAX_INT, MIN_INT
 
 SOURCE_SUFFIXES = ('.cpp', '.cc', '.cxx')
 HEADER_SUFFIXES = ('.h', '.hpp', '.hh', '.hxx', '.inc')
 PORTABLE = re.compile('[A-Za-z0-9_][A-Za-z0-9_.-]*')
 VIEWS = ('guest', '4:3', '16:9', '21:9', 'auto')
+SETTING_NAME = re.compile('[a-z][a-z0-9_]{0,31}')
+MAX_SETTINGS = 32
+MAX_FILES = 16
+
+
+def _setting_name(value, label):
+    if type(value) is not str or SETTING_NAME.fullmatch(value) is None:
+        raise ValueError(f'Port renderer {label} name must be 1-32 of a-z, 0-9, _ starting with a letter')
+    return value
+
+
+def declaration(entry):
+    """Validate a [port_renderer] entry's settings and files; return detached copies.
+
+    settings: {name: {min, max, default}} integers; files: [name, ...].
+    """
+    settings = entry.get('settings', {})
+    if type(settings) is not dict or len(settings) > MAX_SETTINGS:
+        raise ValueError('Port renderer settings require a table of at most 32 declarations')
+    declared = {}
+    for name, item in settings.items():
+        _setting_name(name, 'setting')
+        _fields(item, {'min', 'max', 'default'}, label='port renderer setting '+name)
+        low = _integer(item['min'], MIN_INT, MAX_INT, 'port renderer setting minimum')
+        high = _integer(item['max'], low, MAX_INT, 'port renderer setting maximum')
+        declared[name] = dict(min=low, max=high, default=_integer(item['default'], low, high, 'port renderer setting default'))
+    files = entry.get('files', [])
+    if type(files) is not list or len(files) > MAX_FILES:
+        raise ValueError('Port renderer files require a list of at most 16 names')
+    for name in files:
+        _setting_name(name, 'file')
+    if len(set(files)) != len(files) or set(files) & set(declared):
+        raise ValueError('Port renderer setting and file names must be unique')
+    return declared, list(files)
+
+
+def launch_args(entry, settings=None, files=None):
+    """Host arguments for a launch with a port view: every declared setting, defaults filled in."""
+    declared, file_names = declaration(entry)
+    settings = {} if settings is None else settings
+    files = {} if files is None else files
+    if type(settings) is not dict or type(files) is not dict:
+        raise ValueError('port_settings and port_files require mappings')
+    unknown = sorted(set(settings) - set(declared)) + sorted(set(files) - set(file_names))
+    if unknown:
+        raise ValueError('Port renderer does not declare: '+', '.join(map(str, unknown)))
+    args = []
+    for name, item in sorted(declared.items()):
+        value = _integer(settings.get(name, item['default']), item['min'], item['max'], 'port setting '+name)
+        args += ['--port-setting', f'{name}={value}']
+    for name in sorted(files):
+        value = files[name]
+        if not isinstance(value, (str, Path)) or not str(value):
+            raise ValueError(f'port file {name} requires a file path')
+        path = Path(value).resolve(strict=True)
+        if not path.is_file():
+            raise ValueError(f'port file {name} must be an existing file')
+        args += ['--port-file', f'{name}={path}']
+    return args
 
 
 def _links(path, stop):
@@ -43,7 +107,8 @@ class SourceGraph:
 
 def recipe_graph(base, entry):
     """A recipe's renderer: {source = "dir/x.cpp", headers = ["dir/x.hpp", ...]}."""
-    _fields(entry, {'source'}, {'headers'}, 'port renderer recipe')
+    _fields(entry, {'source'}, {'headers', 'settings', 'files'}, 'port renderer recipe')
+    declaration(entry)
     base = Path(base)
 
     def path(value):
@@ -95,7 +160,8 @@ def copy_graph(graph, output):
 def verify_descriptor(base, entry, files):
     """Admit the descriptor's closed renderer directory into the bound file set."""
     from . import project
-    _fields(entry, {'source'}, {'headers'}, 'port renderer binding')
+    _fields(entry, {'source'}, {'headers', 'settings', 'files'}, 'port renderer binding')
+    declaration(entry)
 
     def bound(binding, label):
         _fields(binding, {'path', 'sha256'}, label=label)

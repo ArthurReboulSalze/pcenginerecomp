@@ -386,6 +386,12 @@ def prepare_project(spec_path, output):
             source=dict(path=_relative(copied['source']['path'],output),sha256=copied['source']['sha256']),
             **({'headers':{name:dict(path=_relative(b['path'],output),sha256=b['sha256']) for name,b in copied['headers'].items()}}
                if copied['headers'] else {}))
+        from .port_renderer import declaration as renderer_declaration
+        settings, files = renderer_declaration(spec['port_renderer'])
+        if settings:
+            config['port_renderer']['settings'] = settings
+        if files:
+            config['port_renderer']['files'] = files
     descriptor = output/'project.toml'
     with descriptor.open('x', encoding='utf-8', newline='\n') as stream:
         stream.write(_toml(config))

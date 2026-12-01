@@ -39,16 +39,16 @@ jobs:
       - name: Install Ninja and ccache (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y ninja-build ccache
-      # Linux compiler cache: the same runtime sources are compiled by the main
-      # build and again by every compile-heavy test's consumer build. Windows does
-      # not use it: the verified package-cache build refuses compiler launchers.
-      - name: Restore compiler cache (Linux)
-        if: runner.os == 'Linux'
+      # Compiler cache: the same runtime sources are compiled by the main build
+      # and again by every compile-heavy test's consumer build. The verified
+      # package-cache build (Windows) runs in its own minimal environment, so the
+      # launcher variable never reaches it and it still compiles uncached.
+      - name: Restore compiler cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-linux-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: ccache-linux-
+          key: ccache-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ccache-${{ runner.os }}-
       - name: Identify the checkout to Git-bound tests
         run: |
           git config --global user.name "CI"
@@ -86,17 +86,33 @@ jobs:
           if ($hash -ne '4d002e330a0f703625aa5ccbc37e96f8f824413e163bfc7336774aabd2c3a412') { throw "llvm-mingw SHA256 mismatch: $hash" }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
           Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP 'llvm-mingw-20261117-ucrt-x86_64\bin')
+          # ccache, pinned to one release and verified by its published SHA256.
+          $ccache = Join-Path $env:RUNNER_TEMP 'ccache.zip'
+          Invoke-WebRequest -Uri 'https://github.com/ccache/ccache/releases/download/v4.14.4/ccache-4.14.4-windows-x86_64.zip' -OutFile $ccache
+          $hash = (Get-FileHash $ccache -Algorithm SHA256).Hash.ToLower()
+          if ($hash -ne 'e3084bd3660319dd27d561edb95e33a926b11ca1617985ea50ed8a2ec24fe80e') { throw "ccache SHA256 mismatch: $hash" }
+          Expand-Archive $ccache -DestinationPath $env:RUNNER_TEMP
+          Add-Content $env:GITHUB_PATH (Join-Path $env:RUNNER_TEMP 'ccache-4.14.4-windows-x86_64')
           # The default TEMP is an 8.3 short path (RUNNER~1); use the long form.
           foreach ($name in 'TEMP','TMP','TMPDIR') { Add-Content $env:GITHUB_ENV "$name=$env:RUNNER_TEMP" }
       - name: Configure, build and gate (Windows, LLVM-MinGW)
         if: runner.os == 'Windows'
         shell: bash
+        env:
+          CMAKE_CXX_COMPILER_LAUNCHER: ccache
+          CCACHE_DIR: ${{ runner.temp }}/ccache
+          CCACHE_BASEDIR: ${{ github.workspace }}
+          CCACHE_NOHASHDIR: 'true'
+          CCACHE_MAXSIZE: 2G
         run: |
           clang++ --version
+          ccache --zero-stats
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++
           cmake --build build --parallel
-          # MinGW consumer compiles are the slowest; keep one compile-heavy module at a time.
-          python scripts/check.py --build build --python-timeout 7200 --jobs 4 --heavy-jobs 1
+          ccache --show-stats
+          # Consumer compiles are cached now; two compile-heavy modules at once.
+          python scripts/check.py --build build --python-timeout 7200 --jobs 4 --heavy-jobs 2
+          ccache --show-stats
       - name: Toolkit doctor
         run: python -m pcerecomp doctor
 

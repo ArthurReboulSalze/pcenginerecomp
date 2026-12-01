@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <tuple>
 
 namespace {
@@ -292,6 +293,55 @@ void filtered_pipeline() {
     pce::Bus wrong;fault([&]{wrong.enable_audio_output(pce::AudioProfile::raw,48000);},
                          "raw profile silently resampled");
 }
+std::uint64_t mix_word(std::uint64_t hash,std::uint64_t value) {
+    for(unsigned i=0;i<8;++i) hash=(hash^((value>>(8*i))&255))*1099511628211ULL;
+    return hash;
+}
+auto source_phase(const pce::Bus& bus) {
+    const auto& a=bus.cd.audio;
+    return std::tuple{a.sample_frames,a.sample_ticks,a.sample_next_tick,a.sample_remainder,
+        a.sample_clock_ticks,a.sample_valid,a.sample_raw[0],a.sample_held[0]};
+}
+// Without CD hardware the CD source is silent, but its phase fields still follow the
+// 44.1 kHz clock after every advance. Stepping in uneven pieces, many of them inside one
+// source period, must leave them where one jump to the same tick leaves them.
+void silent_source_phase_after_every_step() {
+    constexpr std::uint64_t golden=1825391665940266533ULL;
+    std::uint64_t hash=14695981039346656037ULL;
+    for(const auto timing:{pce::AudioTiming::gear,pce::AudioTiming::legacy}) {
+        const auto make=[timing](pce::Bus& bus){bus.enable_psg();bus.enable_audio_output(pce::AudioProfile::raw,44100,timing);};
+        pce::Bus stepped;make(stepped);
+        std::mt19937 random(7);
+        std::uint64_t ticks=0;
+        const auto check=[&](std::uint64_t target) {
+            ticks=target;
+            stepped.pcm.advance_to(stepped,ticks);
+            pce::Bus jumped;make(jumped);
+            jumped.pcm.advance_to(jumped,ticks);
+            require(source_phase(stepped)==source_phase(jumped),"silent CD source phase depends on how the run was stepped");
+            const auto& a=stepped.cd.audio;
+            hash=mix_word(hash,a.sample_frames);
+            hash=mix_word(hash,a.sample_ticks);
+            hash=mix_word(hash,a.sample_next_tick);
+            hash=mix_word(hash,a.sample_remainder);
+            hash=mix_word(hash,a.sample_clock_ticks);
+            hash=mix_word(hash,a.sample_valid);
+            hash=mix_word(hash,static_cast<std::uint16_t>(a.sample_raw[0]));
+            hash=mix_word(hash,static_cast<std::uint16_t>(a.sample_held[0]));
+        };
+        for(unsigned step=0;step<1000;++step) {
+            const unsigned span=step<100 ? 4:900;  // first inside a source period, then across edges
+            check(ticks+1+random()%span);
+            // Then to the edge the source reports as next, and one tick either side of it.
+            const auto edge=stepped.cd.audio.sample_next_tick;
+            if(edge>ticks+1) check(edge-1);
+            if(edge>ticks) check(edge);
+            check(ticks+1);
+        }
+        require(stepped.cd.audio.sample_frames>0,"silent CD source did not advance");
+    }
+    require(hash==golden,"silent CD source phase fields changed from the recorded run");
+}
 void filtered_adpcm_reset_pulse() {
     pce::Bus bus;bus.enable_adpcm();bus.enable_audio_output(pce::AudioProfile::filtered,44100,pce::AudioTiming::legacy);
     bus.adpcm.decoder_output=4095;
@@ -308,7 +358,7 @@ void filtered_adpcm_reset_pulse() {
 int main() {
     try {
         silent_clock_queue();dda_and_observation();ultrasonic_mixer();adpcm_fader();cd_audio_geometry_and_edges();
-        cd_fader_failures();cpu_conservation();filtered_pipeline();filtered_adpcm_reset_pulse();
+        cd_fader_failures();cpu_conservation();filtered_pipeline();filtered_adpcm_reset_pulse();silent_source_phase_after_every_step();
         std::cout<<"Guest-clock PCM output: "<<checks<<" independent expectations passed\n";
     } catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

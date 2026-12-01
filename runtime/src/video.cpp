@@ -78,6 +78,39 @@ unsigned background_pixel(const Vdc& vdc, unsigned x, unsigned y,
     }
     return color ? ((descriptor>>12)<<4)|color:0;
 }
+// background_pixel(vdc,x,0,...) for one line, keeping the words of the current tile.
+class BackgroundRow {
+public:
+    BackgroundRow(const Vdc& vdc, unsigned scroll_x, unsigned scroll_y, unsigned mode, Vdc* guest)
+        : vdc_(vdc), guest_(guest), scroll_x_(scroll_x), mode_(mode), two_bit_((mode&3)==3) {
+        constexpr unsigned columns[]={32,64,128,128};
+        map_width_=columns[(mode>>4)&3];
+        y_=scroll_y%(((mode&64) ? 64u:32u)*8);
+    }
+    unsigned pixel(unsigned x) {
+        x=(x+scroll_x_)%(map_width_*8);
+        if(x/8!=tile_) {
+            tile_=x/8;
+            descriptor_=word((y_/8)*map_width_+tile_);
+            const auto pattern=(descriptor_&(two_bit_ ? 4095:2047))*16+(y_&7);
+            low_=word(pattern+(two_bit_ && (mode_&128) ? 8:0));
+            high_=two_bit_ ? 0:word(pattern+8);
+        }
+        const unsigned shift=7-(x&7);
+        unsigned color=((low_>>shift)&1)|(((low_>>(shift+8))&1)<<1);
+        if(!two_bit_) color|=(((high_>>shift)&1)<<2)|(((high_>>(shift+8))&1)<<3);
+        return color ? ((descriptor_>>12)<<4)|color:0;
+    }
+private:
+    unsigned word(unsigned address) {
+        return guest_ ? guest_->read_vram(static_cast<std::uint16_t>(address)):vram_word(vdc_,address);
+    }
+    const Vdc& vdc_;
+    Vdc* guest_;
+    unsigned scroll_x_, mode_, map_width_=0, y_=0;
+    bool two_bit_;
+    unsigned tile_=~0u, descriptor_=0, low_=0, high_=0;
+};
 struct SpriteCell { int x; unsigned line, palette; bool flip, front; };
 std::vector<SpriteCell> sprite_line(std::span<const std::uint16_t> satb, unsigned y, unsigned mode) {
     std::vector<SpriteCell> cells;
@@ -155,8 +188,11 @@ void scanline_indices(const Vdc& vdc, unsigned sprite_y, unsigned scroll_x,
     if(output.size()>1024) throw Fault("video scanline exceeds 1024 pixels");
     const bool two_bit=((mode>>2)&3)==1;
     const auto cells=(control&64) && !cached_sprites ? sprite_line(vdc.satb,sprite_y,mode):std::vector<SpriteCell>{};
+    // Background of the line, fetched once per tile instead of once per pixel: the same words, in the same order
+    // (descriptor, low, high) at the first pixel of each tile, so the VRAM bus latch ends the line as before.
+    BackgroundRow background(vdc,scroll_x,scroll_y,mode,guest);
     for(unsigned x=0;x<output.size();++x) {
-        unsigned index=(control&128) ? background_pixel(vdc,x,0,scroll_x,scroll_y,mode,guest):0;
+        unsigned index=(control&128) ? background.pixel(x):0;
         if(cached_sprites && (control&64)) {
             for(unsigned i=0;i<vdc.sprite_count;++i) {
                 const auto& cell=vdc.sprite_rows[i];

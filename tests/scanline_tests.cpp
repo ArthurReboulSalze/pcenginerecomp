@@ -286,6 +286,52 @@ void burst_palette_and_phase() {
     for(unsigned y=0;y<8;++y) for(unsigned x=0;x<32;++x)
         rgb(disabled.vdc.video.completed(),x,y,{0,255,0});
 }
+void colour_levels_of_every_palette_value() {
+    // 256 background entries per pass, two passes to reach all 512 palette words;
+    // colour output with the plain 3-bit levels, grey output with the digital profile.
+    for(const unsigned control:{0u,128u}) for(unsigned pass=0;pass<2;++pass) {
+        pce::Bus b;configure(b,true,256,8);
+        for(unsigned k=0;k<32;++k) {
+            (*b.vdc.vram)[k]=static_cast<std::uint16_t>(((k>>1)<<12)|(256+k));
+            for(unsigned y=0;y<8;++y) {
+                std::uint16_t low=0,high=0;
+                for(unsigned i=0;i<8;++i) {
+                    const unsigned c=((k&1)*8+i)&15,bit=1u<<(7-i);
+                    if(c&1) low|=bit;
+                    if(c&2) low|=bit<<8;
+                    if(c&4) high|=bit;
+                    if(c&8) high|=bit<<8;
+                }
+                (*b.vdc.vram)[(256+k)*16+y]=low;(*b.vdc.vram)[(256+k)*16+8+y]=high;
+            }
+        }
+        for(unsigned i=0;i<256;++i) b.vce.palette[i]=static_cast<std::uint16_t>((pass*256+i)&511);
+        b.vce.write(0,static_cast<std::uint8_t>(control));
+        advance(b,frame_ticks);
+        const auto& frame=b.vdc.video.completed();
+        require(frame.width==256 && frame.height==8);
+        for(unsigned y=0;y<8;++y) for(unsigned x=0;x<256;++x) {
+            const unsigned k=x/8,c=((k&1)*8+x%8)&15,index=c ? ((k>>1)<<4|c):0;
+            const unsigned word=b.vce.palette[index];
+            if(control==0) rgb(frame,x,y,{((word>>3)&7)*255/7,((word>>6)&7)*255/7,(word&7)*255/7});
+            else {
+                const auto grey=pce::vce_rgb(static_cast<std::uint16_t>(word),128);
+                rgb(frame,x,y,{grey[0],grey[1],grey[2]});
+            }
+        }
+    }
+    // A burst frame shows border palette entry 256 on every dot, in either output.
+    for(const unsigned control:{0u,128u}) for(unsigned word=0;word<512;word+=7) {
+        pce::Bus burst;configure(burst,false);burst.vdc.reg[5]=0;
+        burst.vce.palette[256]=static_cast<std::uint16_t>(word);burst.vce.write(0,static_cast<std::uint8_t>(control));
+        burst.vdc.video.enable(burst.vdc);
+        advance(burst,frame_ticks);
+        const auto expected=pce::vce_rgb(static_cast<std::uint16_t>(word),static_cast<std::uint8_t>(control));
+        const auto& frame=burst.vdc.video.completed();
+        for(unsigned i=0;i<frame.width*frame.height;++i) rgb(frame,i%frame.width,i/frame.width,{expected[0],expected[1],expected[2]});
+        if(control==0) require(expected[0]==((word>>3)&7)*255/7 && expected[1]==((word>>6)&7)*255/7 && expected[2]==(word&7)*255/7);
+    }
+}
 void bounds_and_profiles() {
     pce::Vdc v;fault([&]{v.video.enable(v);});
     pce::Bus b;configure(b,false);advance(b,1);fault([&]{b.vdc.video.enable(b.vdc);});
@@ -302,7 +348,7 @@ void bounds_and_profiles() {
 }
 int main() {
     try {
-        basic_and_publication();history_palette_and_vram();scroll_latches();sprites_and_geometry();partition_and_state();background_and_monochrome_modes();burst_palette_and_phase();bounds_and_profiles();
+        basic_and_publication();history_palette_and_vram();scroll_latches();sprites_and_geometry();partition_and_state();background_and_monochrome_modes();burst_palette_and_phase();colour_levels_of_every_palette_value();bounds_and_profiles();
         std::cout<<"continuous video: "<<checks<<" independent expectations passed\n";
     } catch(const std::exception& e) {std::cerr<<e.what()<<'\n';return 1;}
 }

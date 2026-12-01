@@ -3,7 +3,6 @@
 
 namespace pce {
 namespace {
-thread_local DiscOrigin* attached=nullptr;
 int load_register(unsigned op) {
     switch(op) {
     case 0xA5:case 0xB5:case 0xAD:case 0xBD:case 0xB9:case 0xA1:case 0xB1:case 0xB2:case 0x68:return 0;
@@ -24,14 +23,10 @@ bool block(unsigned op) {return op==0x73 || op==0xC3 || op==0xD3 || op==0xE3 || 
 }
 DiscOrigin::~DiscOrigin(){detach();}
 void DiscOrigin::attach(Bus& bus,Cpu& cpu) {
-    if(attached && attached!=this)throw Fault("another disc origin observer is attached");
-    bus_=&bus;cpu_=&cpu;attached=this;reset();
+    if(detail::disc_origin_attached && detail::disc_origin_attached!=this)throw Fault("another disc origin observer is attached");
+    bus_=&bus;cpu_=&cpu;detail::disc_origin_attached=this;reset();
 }
-void DiscOrigin::detach() noexcept {if(attached==this)attached=nullptr;bus_=nullptr;cpu_=nullptr;}
-bool DiscOrigin::matches(const Bus& bus,const Cpu& cpu) const {return bus_==&bus && cpu_==&cpu;}
-DiscOrigin* disc_origin(Bus& bus,Cpu& cpu) noexcept {
-    return attached && attached->matches(bus,cpu) ? attached:nullptr;
-}
+void DiscOrigin::detach() noexcept {if(detail::disc_origin_attached==this)detail::disc_origin_attached=nullptr;bus_=nullptr;cpu_=nullptr;}
 void DiscOrigin::reset() {
     ram_.clear();registers_={};saved_={};last_read_.reset();active_=false;fetch_depth=0;
     reads_=writes_=0;++epoch_;
@@ -50,7 +45,7 @@ void DiscOrigin::invalidate(std::uint32_t address,std::size_t length) {
     registers_={};
 }
 void invalidate_disc_origin(Bus& bus,std::uint32_t address,std::size_t length) {
-    if(attached && attached->matches(bus,*attached->cpu_))attached->invalidate(address,length);
+    if(detail::disc_origin_attached && detail::disc_origin_attached->matches(bus,*detail::disc_origin_attached->cpu_))detail::disc_origin_attached->invalidate(address,length);
 }
 void DiscOrigin::begin() {
     if(active_)throw Fault("nested disc origin execution");

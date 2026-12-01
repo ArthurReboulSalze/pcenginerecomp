@@ -20,7 +20,7 @@ public:
     void finish(Exit);
     void read(std::uint32_t,std::uint8_t,std::optional<std::uint64_t>);
     void write(std::uint32_t,std::uint8_t);
-    bool matches(const Bus&,const Cpu&) const;
+    bool matches(const Bus& bus,const Cpu& cpu) const {return bus_==&bus && cpu_==&cpu;}
     unsigned fetch_depth=0;
 private:
     friend void invalidate_disc_origin(Bus&,std::uint32_t,std::size_t);
@@ -38,7 +38,16 @@ private:
     bool active_=false;
     std::uint64_t epoch_=0,reads_=0,writes_=0;
 };
-DiscOrigin* disc_origin(Bus&,Cpu&) noexcept;
+namespace detail {
+// The attached observer, if any. Inline so that every memory access and code
+// fetch tests one pointer in place, rather than calling into another
+// translation unit when nothing is attached (#153, found by Retro-Recomp).
+inline thread_local DiscOrigin* disc_origin_attached=nullptr;
+}
+inline DiscOrigin* disc_origin(Bus& bus,Cpu& cpu) noexcept {
+    auto* const observer=detail::disc_origin_attached;
+    return observer && observer->matches(bus,cpu) ? observer:nullptr;
+}
 void invalidate_disc_origin(Bus&,std::uint32_t,std::size_t);
 namespace detail {
 struct DiscOriginScope {

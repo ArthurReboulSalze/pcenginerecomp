@@ -17,7 +17,8 @@ and expose events redraw the retained frame while paused. Ports may choose
 a display aspect, start in fullscreen, apply a GPU shader, or supply their
 own wider RGB framebuffer. [Presentation options](DESKTOP_PRESENTATION.md)
 
-VSync is explicitly disabled. Normal pacing converts elapsed guest master ticks
+VSync is disabled by default (`--vsync on` and display-paced presents are
+below). Normal pacing converts elapsed guest master ticks
 at 21,477,273 Hz to a monotonic SDL wall-clock deadline. Waiting changes only
 host time. An unthrottled run disables that wait; neither mode changes emulated
 cycles or disc/audio event deadlines. The host cannot make a slow simulation
@@ -133,3 +134,18 @@ Release local buttons before checkpoint I/O; reproducible scripted/remote
 inputs are retained separately. Portable saves and arbitrary cross-build states
 remain unsupported. The separate [audited additive-module continuation](CHECKPOINT_CONTINUATIONS.md)
 can import compatible native-coverage extensions under one exact SDK.
+
+## VSync and display-paced presents
+
+`--vsync on` (`presentation={"vsync": True}`) makes each present wait for the
+display's vblank, so frames never tear. The guest is still paced by its own
+clock, and a present at guest rate normally returns at once. A present that
+ends a little after a frame's deadline is caught up over the next frames
+(up to 1/30 s) instead of resetting the pacing anchor, so guest time keeps
+up with wall time. On a display that is not about 60 Hz, guest frames still
+land on refreshes unevenly; on a 75 Hz display about 15 refreshes per second
+repeat a frame.
+
+`--present-rate display` presents once per display refresh instead, and lets a
+port renderer interpolate between guest frames. It requires a port view and
+pacing. See [display-paced presents](PORT_RENDER_LAYERS.md#display-paced-presents).

@@ -1,5 +1,21 @@
 # Current status — 1 December 2026
 
+## VSync and display-paced presents (#154)
+
+`--vsync on` gives tear-free guest-rate presents. `--present-rate display`
+presents once per display refresh, one guest frame behind, and calls an
+optional port renderer between two frame snapshots with a phase. See
+[PORT_RENDER_LAYERS.md](PORT_RENDER_LAYERS.md#display-paced-presents). Guest
+execution, audio and checkpoints are unchanged; the pacer only gains a late
+tolerance (up to 1/30 s) when VSync is on, so a present ending after a deadline
+is caught up rather than rebased. Test scope: the schedule, late tolerance,
+guest-time mapping, snapshots and renderer registration (desktop suite); the
+launch keys (Python); and manual runs of the widescreen example on a 74.97 Hz
+Windows display, hidden and visible (74.2 to 74.8 presents per second,
+296 of 298 interpolated, no pacing rebases). The gate does not compile a host
+with a port renderer or run a VSync display, so those paths rest on the manual
+runs. Not measured: other drivers, variable-refresh displays, or 120/144 Hz.
+
 ## Declared port-renderer settings (#155)
 
 A port renderer can declare up to 32 integer settings and 16 owner-supplied

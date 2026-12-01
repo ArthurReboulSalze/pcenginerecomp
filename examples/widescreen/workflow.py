@@ -236,6 +236,7 @@ def main():
             args.add_argument("--view", choices=("guest", *VIEW_WIDTHS, "auto"), default="16:9")
             args.add_argument("--shader", choices=DISPLAY_SHADERS, default="off")
             args.add_argument("--fullscreen", action="store_true")
+            args.add_argument("--present-rate", choices=("guest", "display"), default="guest")
         else:
             args.add_argument("--out", required=True, type=Path)
             args.add_argument("--gpu-driver", choices=("direct3d12", "vulkan"))
@@ -252,6 +253,7 @@ def main():
             launch = command(binary, card, args.view, args.shader, verify=False)
             if args.fullscreen:
                 launch.extend(("--fullscreen", "on"))
+            launch.extend(("--present-rate", args.present_rate))
             subprocess.run(launch, check=True)
 
 

@@ -241,6 +241,67 @@ unsigned test_hotkeys() {
     return checks;
 }
 
+// #154: display-paced presents. Pure schedule logic, frame snapshots and the
+// opt-in between-frames renderer; the live schedule is checked on a display.
+bool authored_between(const pce::DesktopFrameInput&,const pce::DesktopFrameInput&,double,pce::VideoFrame&) {return true;}
+unsigned test_display_pacing() {
+    using namespace pce;
+    unsigned checks=0;
+    constexpr std::uint64_t ms=1000000,period=13340000,margin=2*ms;
+    // Late tolerance: lateness within it is caught up, not rebased.
+    HostPacer strict,tolerant;tolerant.set_late_tolerance(5*ms);
+    for(auto* pacer:{&strict,&tolerant})pacer->plan(0,1000*ms);
+    const auto frame_ticks=HostPacer::master_clock/60;  // 16.67 ms of guest time
+    const auto late_strict=strict.plan(frame_ticks,1000*ms+20*ms),late_tolerant=tolerant.plan(frame_ticks,1000*ms+20*ms);
+    require(late_strict.reset==PaceReset::late && late_tolerant.reset==PaceReset::none && late_tolerant.wait_ns==0 &&
+            late_tolerant.lateness_ns>3*ms && late_tolerant.lateness_ns<4*ms,"late tolerance differs");++checks;
+    const auto beyond=tolerant.plan(2*frame_ticks,1000*ms+40*ms);
+    require(beyond.reset==PaceReset::late,"lateness beyond the tolerance was not rebased");++checks;
+    // Guest time at a wall time: unanchored is nothing; one second is one master clock.
+    HostPacer clock;
+    require(!clock.guest_ticks_at(5*ms),"unanchored pacer mapped wall time");
+    clock.plan(1000,2000*ms);
+    require(clock.guest_ticks_at(3000*ms)==1000+HostPacer::master_clock && !clock.guest_ticks_at(1999*ms) &&
+            clock.guest_ticks_at(2000*ms+ms/2)==1000+HostPacer::master_clock/2000,"guest time at wall time differs");++checks;
+    clock.set_speed(4);clock.plan(1000,2000*ms);
+    require(clock.guest_ticks_at(2250*ms)==1000+HostPacer::master_clock,"fast-forward guest time differs");++checks;
+    // Present clock: back to back until a present blocks, then 2 ms before each vblank.
+    PresentClock present(period,margin);
+    require(present.due(0) && present.until_due(0)==0,"an unlocked clock was not due");
+    present.presented(100*ms,100*ms+ms/10);                  // swap chain had room: not a vblank
+    require(present.due(100*ms+ms/5),"clock locked on a present that did not block");
+    present.presented(101*ms,101*ms+9*ms);                    // blocked to a vblank at 110 ms
+    require(!present.due(110*ms+ms) && present.until_due(110*ms)==period-margin &&
+            present.next_vblank(110*ms+ms)==110*ms+period && present.due(110*ms+period-margin),"vblank schedule differs");++checks;
+    // A missed refresh extrapolates from the learned vblank rather than drifting.
+    require(present.next_vblank(110*ms+period+ms)==110*ms+2*period,"missed refresh did not extrapolate");
+    present.presented(110*ms+2*period+ms,110*ms+2*period+ms+ms/10);  // late, did not block: keep the old vblank
+    require(present.next_vblank(110*ms+2*period+2*ms)==110*ms+3*period,"a late present moved the vblank");++checks;
+    PresentClock never_blocks(period,margin);
+    for(int n=0;n<3;++n)never_blocks.presented(n*ms,n*ms);
+    require(!never_blocks.due(2*ms+ms),"a driver that never blocks kept presents back to back");++checks;
+    PresentClock off;
+    require(!off.due(0),"a clock without a period was due");++checks;
+    // Snapshots: RAM as the frame completed, ROM live, the frame's own latch.
+    Bus bus;bus.enable_continuous_video();
+    bus.kind[0xF8]=BankKind::ram;bus.kind[0x00]=BankKind::rom;
+    (*bus.bytes)[bus.backing_address(0x1F0040)]=0x12;(*bus.bytes)[bus.backing_address(0x000010)]=0x34;
+    bus.vdc.raster.master_ticks=500;bus.vdc.video.frame_boundary(bus.vdc);
+    FrameSnapshot snapshot;snapshot.capture(bus,3);
+    (*bus.bytes)[bus.backing_address(0x1F0040)]=0x56;(*bus.bytes)[bus.backing_address(0x000010)]=0x78;
+    PortSettings settings;settings.add_setting("hd=1");
+    const DesktopFrameInput kept(bus,snapshot,PortView::sixteen_nine,{640,360},&settings);
+    const DesktopFrameInput live(bus,PortView::sixteen_nine);
+    require(kept.peek(0x1F0040)==0x12 && live.peek(0x1F0040)==0x56 && kept.peek(0x000010)==0x78 &&
+            !kept.peek(0x020000) && kept.sequence==1 && kept.completed_ticks==500 && kept.guest_ticks==500 &&
+            kept.presentation_epoch==3 && kept.drawable==DesktopExtent{640,360} && kept.setting("hd")==1 &&
+            kept.guest.width==bus.vdc.video.completed().width,"frame snapshot differs from the completed frame");++checks;
+    require(!desktop_between_renderer(),"a between renderer was registered without opting in");
+    {const RegisterDesktopBetween opt_in(&authored_between);}
+    require(desktop_between_renderer()==&authored_between,"between renderer registration differs");++checks;
+    desktop_between_renderer()=nullptr;
+    return checks;
+}
 unsigned test_completed_frame_effects() {
     using namespace pce;
     unsigned checks=0;
@@ -706,5 +767,6 @@ int main(int argc,char** argv){try{
     checks+=test_completed_frame_effects();
     checks+=test_input_profiles();
     checks+=test_hotkeys();
+    checks+=test_display_pacing();
     std::cout<<checks<<" desktop upload/readback/input/pause/output groups passed\n";return 0;
 }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}}

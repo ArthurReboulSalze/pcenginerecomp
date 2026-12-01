@@ -5,7 +5,9 @@
 #include "pce/shader_parameters.hpp"
 #include "pce/presentation_effects.hpp"
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 
 namespace pce {
@@ -30,7 +32,13 @@ struct DesktopOptions {
     std::string input_profile;
     ShaderParameters shader_parameters;
     PresentationEffectSettings effect_settings;
+    // #154. vsync: presents wait for the display's vblank (no tearing); the
+    // guest is still paced by its own clock. display_paced: present once per
+    // display refresh (implies vsync and requires pacing); see pace().
+    bool vsync=false;
+    bool display_paced=false;
 };
+enum class DisplayPresent { interpolated, latest, repeated };
 struct DesktopSettings {
     unsigned width=256, height=240;
     bool fullscreen=false;
@@ -48,6 +56,11 @@ struct DesktopStats {
     std::uint64_t presentation_sequence=0, presentation_ticks=0, presentation_epoch=0;
     bool effect_temporal=false;
     PresentationBreak effect_reason=PresentationBreak::first_frame;
+    // Display-paced presents (#154): each display present showed an image
+    // interpolated between two guest frames, a guest frame's image for the
+    // first time, or the same image again.
+    std::uint64_t display_presents=0, display_interpolated=0, display_latest=0, display_repeated=0;
+    std::uint64_t display_present_max_ns=0;  // Longest present call (VSync wait included).
 };
 
 // Main-thread presentation/input only. No guest clock, controller latch, memory,
@@ -81,6 +94,9 @@ public:
     // Consumer renderers may supply RGB frames of up to 16 Mi pixels.
     void present(const VideoFrame&);
     void present(const VideoFrame&, const PresentationStamp&);
+    // Display-paced (#154): the guest frame completed (input pulses age as in
+    // present()), but its image is shown later on the display schedule.
+    void guest_frame_completed();
     // Replace the presented image without advancing input pulse lifetime.
     void redraw(const VideoFrame&);
     void redraw(const VideoFrame&, const PresentationStamp&);
@@ -99,7 +115,19 @@ public:
     void set_effect_settings(const PresentationEffectSettings&);
     PresentationEffectSettings effect_settings() const;
     // Call on completed guest frames. Wall time never changes guest ticks.
-    void pace(std::uint64_t guest_ticks);
+    // Display-paced: while waiting for the frame's deadline, `display_present`
+    // is called whenever a display present is due, and must present once.
+    void pace(std::uint64_t guest_ticks, const std::function<void()>& display_present={});
+    // Display-paced presents (#154). display_present_due() is cheap enough to
+    // poll between guest instructions. display_guest_ticks() is the guest time
+    // at the vblank the next present will be shown at, or nothing until paced.
+    bool display_paced() const;
+    double display_refresh_hz() const;
+    bool display_present_due() const;
+    std::optional<std::uint64_t> display_guest_ticks() const;
+    // Present a new image (frame and stamp), or the current image again
+    // (nullptr, for DisplayPresent::repeated), on the display schedule.
+    void present_display(const VideoFrame*, const PresentationStamp*, DisplayPresent);
     void reset_pacing(); // A debugger pause must not create wall-time catch-up.
     // Actual SDL render-target RGB, including the letterbox. Redraw/read occurs
     // before present, as SDL requires. At most four million output pixels.

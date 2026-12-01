@@ -2,7 +2,9 @@
 #include "pce/desktop.hpp"
 #include "pce/runtime.hpp"
 #include <algorithm>
+#include <array>
 #include <cerrno>
+#include <cstring>
 #include <cstdlib>
 #include <filesystem>
 #include <map>
@@ -58,6 +60,40 @@ private:
     }
 };
 
+// A completed guest frame kept for display-paced presents (#154): its RGB, the
+// video state latched for it, and a copy of every RAM bank as it completed.
+// A present between two frames happens while the next frame is emulating, so
+// live memory would be ahead of both; the snapshot is what each frame saw.
+struct FrameSnapshot {
+    VideoFrame guest;
+    FrameVideoState state;
+    bool has_state=false;
+    std::uint64_t sequence=0, completed_ticks=0, epoch=0;
+    std::array<std::int16_t,256> ram_slot{};  // RAM copy index per 8 KiB bank, or -1
+    std::vector<std::uint8_t> ram;
+
+    void capture(const Bus& bus, std::uint64_t presentation_epoch) {
+        const auto& video=bus.vdc.video;
+        guest.width=video.completed().width;guest.height=video.completed().height;
+        guest.rgb.assign(video.completed().rgb.begin(),video.completed().rgb.end());
+        const auto* latched=video.state();
+        has_state=latched && latched->sequence==video.sequence();
+        if(has_state)state=*latched;
+        sequence=video.sequence();completed_ticks=video.completed_ticks();epoch=presentation_epoch;
+        std::size_t banks=0;
+        for(unsigned bank=0;bank<256;++bank) {
+            const std::uint32_t base=bank<<13;
+            const bool arcade=bus.arcade_card && base>=0x80000 && base<0x88000;
+            const bool ram_bank=bus.kind[bank]==BankKind::ram && !arcade && bus.backing_address(base)+0x2000<=bus.bytes->size();
+            ram_slot[bank]=ram_bank ? static_cast<std::int16_t>(banks++):-1;
+        }
+        ram.resize(banks*0x2000);
+        for(unsigned bank=0;bank<256;++bank)
+            if(ram_slot[bank]>=0)
+                std::memcpy(ram.data()+std::size_t(ram_slot[bank])*0x2000,bus.bytes->data()+bus.backing_address(bank<<13),0x2000);
+    }
+};
+
 // Valid for the duration of the renderer call. Inspection never clocks a
 // device or performs guest I/O, including when an address is unmapped.
 class DesktopFrameInput {
@@ -67,6 +103,13 @@ public:
         : guest(bus.vdc.video.completed()), sequence(bus.vdc.video.sequence()), view(requested_view),
           drawable(output), presentation_epoch(epoch), guest_ticks(ticks),
           completed_ticks(bus.vdc.video.completed_ticks()), bus_(bus), settings_(settings) {}
+    // A frame kept for a display-paced present (#154). peek() reads RAM as the
+    // frame completed and ROM live; video_state() is the frame's own latch.
+    DesktopFrameInput(const Bus& bus, const FrameSnapshot& snapshot, PortView requested_view, DesktopExtent output={},
+                      const PortSettings* settings=nullptr)
+        : guest(snapshot.guest), sequence(snapshot.sequence), view(requested_view), drawable(output),
+          presentation_epoch(snapshot.epoch), guest_ticks(snapshot.completed_ticks), completed_ticks(snapshot.completed_ticks),
+          bus_(bus), settings_(settings), snapshot_(&snapshot) {}
 
     const VideoFrame& guest;
     const std::uint64_t sequence;
@@ -96,6 +139,11 @@ public:
     }
 
     std::optional<std::uint8_t> peek(std::uint32_t physical) const {
+        if(snapshot_ && physical<0x200000) {
+            const auto slot=snapshot_->ram_slot[physical>>13];
+            if(slot>=0)return snapshot_->ram[std::size_t(slot)*0x2000+(physical&0x1FFF)];
+            if(bus_.kind[physical>>13]!=BankKind::rom)return std::nullopt;
+        }
         return bus_.peek(physical);
     }
     // VRAM, VCE palette/control, VDC registers, SAT and per-line scroll exactly
@@ -103,6 +151,7 @@ public:
     // latched that frame (for example straight after a checkpoint restore).
     // Return false from the renderer then, to publish the guest frame.
     const FrameVideoState* video_state() const {
+        if(snapshot_)return snapshot_->has_state ? &snapshot_->state:nullptr;
         const auto* state=bus_.vdc.video.state();
         return state && state->sequence==sequence ? state:nullptr;
     }
@@ -127,10 +176,28 @@ public:
 private:
     const Bus& bus_;
     const PortSettings* settings_;
+    const FrameSnapshot* snapshot_=nullptr;
 };
 
 // Implemented by the PORT_RENDERER source of an opted-in desktop consumer.
 // Return false to publish the guest frame (for example during menus or boot).
 // Derive the view from the supplied state so checkpoint restore can redraw it.
 bool render_desktop_frame(const DesktopFrameInput& input, VideoFrame& output);
+
+// Optional, for display-paced presents (#154, --present-rate display). The
+// display runs one guest frame behind, so every refresh falls between two
+// consecutive completed frames: `phase` in [0,1) is how far display time has
+// moved from `previous` towards `current`. Both inputs are snapshots of what
+// each frame saw. Return false to present the image render_desktop_frame made
+// for `previous` (or its guest frame). A port opts in once, at namespace scope:
+//     static pce::RegisterDesktopBetween between(&my_between);
+using DesktopBetweenRenderer=bool(*)(const DesktopFrameInput& previous, const DesktopFrameInput& current,
+                                     double phase, VideoFrame& output);
+inline DesktopBetweenRenderer& desktop_between_renderer() {
+    static DesktopBetweenRenderer renderer=nullptr;
+    return renderer;
+}
+struct RegisterDesktopBetween {
+    explicit RegisterDesktopBetween(DesktopBetweenRenderer renderer) {desktop_between_renderer()=renderer;}
+};
 } // namespace pce

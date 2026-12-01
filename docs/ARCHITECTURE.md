@@ -884,7 +884,8 @@ a nearest-neighbor streaming texture. Integer letterboxing, resize/fullscreen,
 pause/focus handling and keyboard/gamepad mapping belong to this host. Guest
 simulation and host presentation share one thread, with separate clocks:
 pacing waits against a monotonic host deadline computed from guest master
-ticks. VSync is disabled. A pause or late host resets the pacing anchor; an
+ticks. VSync is off by default and never paces the guest (see
+[display-paced presents](PORT_RENDER_LAYERS.md#display-paced-presents)). A pause or late host resets the pacing anchor; an
 unthrottled run skips waits without changing guest cycles, CD deadlines or
 rendering cadence. The default build and headless reference path require no
 SDL installation. The host uses no owner installation or implicit settings/save

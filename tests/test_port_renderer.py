@@ -146,6 +146,20 @@ class PortRendererSettingsTests(unittest.TestCase):
         self.assertEqual(project._presentation_args(dict(desktop=True), dict(port_view='4:3'), renderer=True), ['--port-view', '4:3'])
         self.assertEqual(project._presentation_args(dict(desktop=True), dict(port_view='guest'), renderer=entry), ['--port-view', 'guest'])
 
+    def test_vsync_and_present_rate(self):
+        args = project._presentation_args(dict(desktop=True), dict(vsync=True), renderer=False)
+        self.assertEqual(args, ['--vsync', 'on'])
+        args = project._presentation_args(dict(desktop=True), dict(port_view='16:9', present_rate='display', vsync=False),
+                                          renderer=True)
+        self.assertEqual(args, ['--port-view', '16:9', '--vsync', 'off', '--present-rate', 'display'])
+        for options, renderer in ((dict(present_rate='display'), True), (dict(port_view='guest', present_rate='display'), True),
+                                  (dict(present_rate='120hz'), False), (dict(vsync='on'), False),
+                                  (dict(port_view='16:9', present_rate='display'), False)):
+            with self.subTest(options=options), self.assertRaises(ValueError):
+                project._presentation_args(dict(desktop=True), options, renderer=renderer)
+        with self.assertRaises(ValueError):
+            project._presentation_args(dict(desktop=False), dict(vsync=True), renderer=False)
+
     def test_launch_refusals(self):
         entry = dict(source={}, settings=dict(hd=dict(min=0, max=1, default=0)), files=['art'])
         directory = self.root/'folder';directory.mkdir()

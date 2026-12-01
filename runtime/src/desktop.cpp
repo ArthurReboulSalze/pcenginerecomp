@@ -35,6 +35,9 @@ struct DesktopHost::Impl {
     std::array<std::array<unsigned,12>,5> keyboard_pending{},gamepad_pending{};
     std::array<std::uint16_t,5> pressed{};
     HostPacer pacer;
+    PresentClock present_clock;
+    bool display_paced=false;
+    double refresh_hz=0;
     std::string title;
     DesktopStats stats;
     DisplayMode display_mode=DisplayMode::integer;
@@ -408,7 +411,22 @@ DesktopHost::DesktopHost(const DesktopOptions& options):impl_(std::make_unique<I
     checked(p.window!=nullptr,"create desktop window");
     p.create_renderer(options.display_shader);
     // Guest rate is paced from its master clock, never the monitor refresh.
-    checked(SDL_SetRenderVSync(p.renderer,0),"disable renderer vsync");
+    // VSync (#154) only makes presents wait for a vblank; it never paces the guest.
+    if(options.display_paced && !options.paced)throw Fault("display-paced presents require pacing (not --unthrottled on)");
+    const bool vsync=options.vsync || options.display_paced;
+    checked(SDL_SetRenderVSync(p.renderer,vsync ? 1:0),vsync ? "enable renderer vsync":"disable renderer vsync");
+    if(const auto* mode=SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(p.window)))
+        p.refresh_hz=mode->refresh_rate_denominator ? double(mode->refresh_rate_numerator)/mode->refresh_rate_denominator:mode->refresh_rate;
+    if(options.display_paced) {
+        if(!(p.refresh_hz>=24 && p.refresh_hz<=1000))
+            throw Fault("display-paced presents require a known display refresh rate of 24 to 1000 Hz");
+        p.display_paced=true;
+        // Present 2 ms before each predicted vblank; a VSync present then waits at most that long.
+        p.present_clock.set_period(static_cast<std::uint64_t>(SECOND_NS/p.refresh_hz),2000000);
+    }
+    // A VSync present can end a little after a frame's deadline; catch that
+    // up (up to two refreshes, or 2 frames at 60 Hz) instead of discarding it.
+    if(vsync)p.pacer.set_late_tolerance(SECOND_NS/30);
     checked(SDL_SetWindowMinimumSize(p.window,128,120),"set minimum window size");
     p.focused=(SDL_GetWindowFlags(p.window)&SDL_WINDOW_INPUT_FOCUS)!=0;
     p.open_gamepad();
@@ -553,6 +571,10 @@ void DesktopHost::present(const VideoFrame& frame,const PresentationStamp& stamp
     ++impl_->stats.presented;
     impl_->completed_frame();
 }
+void DesktopHost::guest_frame_completed() {
+    ++impl_->stats.presented;
+    impl_->completed_frame();
+}
 void DesktopHost::redraw(const VideoFrame& frame) {
     auto& p=*impl_;
     p.image(frame,nullptr);
@@ -650,8 +672,35 @@ void DesktopHost::set_effect_settings(const PresentationEffectSettings& settings
     }
 }
 PresentationEffectSettings DesktopHost::effect_settings() const {return impl_->effect_settings;}
-void DesktopHost::reset_pacing() {impl_->pacer.reset();}
-void DesktopHost::pace(std::uint64_t ticks) {
+void DesktopHost::reset_pacing() {impl_->pacer.reset();impl_->present_clock.reset();}
+bool DesktopHost::display_paced() const {return impl_->display_paced;}
+double DesktopHost::display_refresh_hz() const {return impl_->refresh_hz;}
+bool DesktopHost::display_present_due() const {
+    const auto& p=*impl_;
+    return p.display_paced && !p.paused && p.present_clock.due(SDL_GetTicksNS());
+}
+std::optional<std::uint64_t> DesktopHost::display_guest_ticks() const {
+    const auto& p=*impl_;
+    if(!p.display_paced)return std::nullopt;
+    return p.pacer.guest_ticks_at(p.present_clock.next_vblank(SDL_GetTicksNS()));
+}
+void DesktopHost::present_display(const VideoFrame* frame,const PresentationStamp* stamp,DisplayPresent kind) {
+    auto& p=*impl_;
+    if(!p.display_paced)throw Fault("display present without display pacing");
+    if(frame) {
+        if(stamp)p.image(*frame,stamp);else p.image(*frame,nullptr);
+    } else if(kind!=DisplayPresent::repeated)throw Fault("a new display present requires an image");
+    p.draw();
+    const auto before=SDL_GetTicksNS();
+    checked(SDL_RenderPresent(p.renderer),"present display refresh");
+    const auto after=SDL_GetTicksNS();
+    p.present_clock.presented(before,after);
+    p.stats.display_present_max_ns=std::max(p.stats.display_present_max_ns,after-before);
+    ++p.stats.display_presents;
+    ++(kind==DisplayPresent::interpolated ? p.stats.display_interpolated:
+       kind==DisplayPresent::latest ? p.stats.display_latest:p.stats.display_repeated);
+}
+void DesktopHost::pace(std::uint64_t ticks,const std::function<void()>& display_present) {
     auto& p=*impl_;
     if(!p.paced)return;
     const auto decision=p.pacer.plan(ticks,SDL_GetTicksNS(),p.paused);
@@ -667,7 +716,25 @@ void DesktopHost::pace(std::uint64_t ticks) {
     } else if(decision.reset==PaceReset::guest_backwards || decision.reset==PaceReset::wall_backwards) {
         ++p.stats.pacing_discontinuities;
     }
-    if(decision.wait_ns)SDL_DelayNS(decision.wait_ns);
+    if(!p.display_paced || !display_present) {
+        if(decision.wait_ns)SDL_DelayNS(decision.wait_ns);
+        return;
+    }
+    // Display-paced (#154): wait for the guest deadline, presenting on each
+    // refresh meanwhile. A present can end after the deadline (by at most the
+    // clock margin); the pacer's late tolerance absorbs that.
+    const auto deadline=SDL_GetTicksNS()+decision.wait_ns;
+    for(;;) {
+        const auto now=SDL_GetTicksNS();
+        if(!p.paused && p.present_clock.due(now)) {
+            const auto presents=p.stats.display_presents;
+            display_present();
+            if(p.stats.display_presents==presents)throw Fault("display present callback did not present");
+            continue;
+        }
+        if(now>=deadline)break;
+        SDL_DelayNS(std::min(deadline-now,p.paused ? deadline-now:p.present_clock.until_due(now)));
+    }
 }
 VideoFrame DesktopHost::readback() {
     auto& p=*impl_;

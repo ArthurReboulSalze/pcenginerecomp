@@ -2,6 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdlib>
+#include <optional>
 
 namespace {
 using Color = std::array<std::uint8_t, 3>;
@@ -62,11 +65,14 @@ void draw_hud(pce::VideoFrame& canvas, int player) {
 }
 }
 
-bool pce::render_desktop_frame(const pce::DesktopFrameInput& input, pce::VideoFrame& output) {
+namespace {
+std::optional<int> player_position(const pce::DesktopFrameInput& input) {
     const auto player_byte = input.peek(player_address);
-    if (input.peek(player_address + 1) != 0xA5 || !player_byte) return false;
+    if (input.peek(player_address + 1) != 0xA5 || !player_byte) return std::nullopt;
+    return int(*player_byte) * 2;
+}
 
-    const int player = int(*player_byte) * 2;
+void draw_scene(const pce::DesktopFrameInput& input, int player, pce::VideoFrame& output) {
     const int width = static_cast<int>(input.camera_width(view_height, 240, room_width));
     const int camera = std::clamp(player - width / 2, 0, room_width - width);
     output.width = width;
@@ -76,5 +82,24 @@ bool pce::render_desktop_frame(const pce::DesktopFrameInput& input, pce::VideoFr
     draw_player(output, player - camera);
     // A declared renderer setting (#155): the launcher passes hud=0 to hide the HUD.
     if (input.setting("hud").value_or(1)) draw_hud(output, player);
+}
+
+// Display-paced presents (#154): between two frames, move the player and the
+// camera part of the way. Only a small, provable move is interpolated; a jump
+// (a teleport, a reset) presents the earlier frame instead.
+bool between(const pce::DesktopFrameInput& previous, const pce::DesktopFrameInput& current, double phase,
+             pce::VideoFrame& output) {
+    const auto from = player_position(previous), to = player_position(current);
+    if (!from || !to || std::abs(*to - *from) > 16) return false;
+    draw_scene(current, int(std::lround(*from + (*to - *from) * phase)), output);
+    return true;
+}
+const pce::RegisterDesktopBetween register_between(&between);
+}
+
+bool pce::render_desktop_frame(const pce::DesktopFrameInput& input, pce::VideoFrame& output) {
+    const auto player = player_position(input);
+    if (!player) return false;
+    draw_scene(input, *player, output);
     return true;
 }

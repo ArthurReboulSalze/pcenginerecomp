@@ -51,8 +51,9 @@ checkpoints and changes neither guest simulation cadence nor runtime ABI.
 Existing wide renderers remain opt-in and unchanged. A wide image is not an
 original-resolution reconstruction. Use the reference reconstruction to
 qualify the scene before rendering an enhanced image; comparing a wide image
-directly against the guest frame fails the gate. Scene metadata and any actual
-interpolation renderer or high-refresh schedule still belong to the port.
+directly against the guest frame fails the gate. Scene metadata and the
+interpolation itself belong to the port; the host supplies the high-refresh
+schedule ([display-paced presents](PORT_RENDER_LAYERS.md#display-paced-presents)).
 
 The authored C++ test exercises byte mismatches, malformed images, bounds,
 scene changes, cuts, resize, missing frames, clock gaps, paused redraws and

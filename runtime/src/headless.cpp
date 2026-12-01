@@ -211,10 +211,11 @@ int main(int argc, char** argv) {
     const bool reset_boot=system_card_boot || hucard_boot;
     const int option_start=reset_boot ? 7:8;
 #ifdef PCE_PORT_RENDERER
-    // Plus up to 32 --port-setting and 16 --port-file pairs (#155).
-    constexpr int max_option_args=104+2*(32+16);
+    // Plus up to 32 --port-setting and 16 --port-file pairs (#155), and
+    // --vsync / --present-rate (#154).
+    constexpr int max_option_args=108+2*(32+16);
 #elif defined(PCE_DESKTOP)
-    constexpr int max_option_args=102;
+    constexpr int max_option_args=104;
 #else
     constexpr int max_option_args=94;
 #endif
@@ -227,6 +228,7 @@ int main(int argc, char** argv) {
         std::cerr << "Desktop controls: [--input-profile FILE] [--shader-scanline 0..100] [--shader-mask 0..100] [--shader-grid 0..100] [--shader-vignette 0..100] [--shader-brightness 0..200] [--shader-saturation 0..200] [--shader-dedither 0..100]\n";
 #ifdef PCE_PORT_RENDERER
         std::cerr << "Port renderer: [--port-view guest|4:3|16:9|21:9|auto] [--port-setting NAME=INTEGER]... (up to 32) [--port-file NAME=PATH]... (up to 16); settings require a port view\n";
+        std::cerr << "Display-paced presents: [--present-rate guest|display]; display presents every refresh (VSync), one guest frame behind, between frames when the renderer interpolates; requires a port view and pacing\n";
 #endif
         std::cerr << "CD subchannels: [--cd-subchannel synthesized|captured-q]; captured-q requires original raw P-W media and keeps the existing BRAM port profile.\n";
         std::cerr << "Code capture: [--capture-profile legacy|extended]; default legacy keeps schema1/65536 identities. Extended writes framed schema2 JSONL and permits --capture-limit 1..1048576; requires --code-capture.\n";
@@ -305,6 +307,8 @@ int main(int argc, char** argv) {
 #endif
         const char* fullscreen=nullptr;
         const char* unthrottled=nullptr;
+        const char* vsync_arg=nullptr;
+        const char* present_rate_arg=nullptr;
         const char* hidden=nullptr;
         const char* capture_path=nullptr;
 
@@ -420,6 +424,8 @@ int main(int argc, char** argv) {
 #endif
             else if(name=="--fullscreen" && !fullscreen) fullscreen=argv[option+1];
             else if(name=="--unthrottled" && !unthrottled) unthrottled=argv[option+1];
+            else if(name=="--vsync" && !vsync_arg) vsync_arg=argv[option+1];
+            else if(name=="--present-rate" && !present_rate_arg) present_rate_arg=argv[option+1];
             else if(name=="--hidden" && !hidden) hidden=argv[option+1];
             else if(name=="--window-capture" && !capture_path) capture_path=argv[option+1];
 
@@ -680,7 +686,7 @@ int main(int argc, char** argv) {
         if(output_mode!="continuous") throw pce::Fault("desktop requires continuous video output");
         const auto scale=window_scale ? number(window_scale):3;
         if(scale<1 || scale>6) throw pce::Fault("--window-scale requires 1..6");
-        for(const auto* toggle:{unthrottled,hidden,fullscreen})
+        for(const auto* toggle:{unthrottled,hidden,fullscreen,vsync_arg})
             if(toggle && std::string(toggle)!="on" && std::string(toggle)!="off") throw pce::Fault("desktop toggle requires on or off");
         const std::string mode=display_mode ? display_mode:"integer";
         auto presentation=pce::DisplayMode::integer;
@@ -737,6 +743,16 @@ int main(int argc, char** argv) {
             *shader_values[n]=static_cast<unsigned>(value);
         }
         const bool fast_forward=unthrottled && std::string(unthrottled)=="on";
+        const std::string present_rate=present_rate_arg ? present_rate_arg:"guest";
+        if(present_rate!="guest" && present_rate!="display")throw pce::Fault("--present-rate requires guest or display");
+        const bool display_paced=present_rate=="display";
+#ifdef PCE_PORT_RENDERER
+        if(display_paced && (!port_view_arg || std::string(port_view_arg)=="guest"))
+            throw pce::Fault("--present-rate display requires --port-view other than guest");
+#else
+        if(display_paced)throw pce::Fault("--present-rate display requires a port renderer build");
+#endif
+        if(display_paced && fast_forward)throw pce::Fault("--present-rate display requires pacing (not --unthrottled on)");
         if(capture_path && std::filesystem::exists(std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(capture_path))))) throw pce::Fault("desktop capture output exists; choose a new output path");
         if(capture_path && frame_path && same_path(
            std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(capture_path))),
@@ -1305,6 +1321,8 @@ int main(int argc, char** argv) {
             .input_profile=input_profile ? input_profile:"",
             .shader_parameters=shader_parameters,
             .effect_settings=effect_settings,
+            .vsync=vsync_arg && std::string(vsync_arg)=="on",
+            .display_paced=display_paced,
         });
         {   // Declared hotkeys need their outputs; refuse now, not at the first press.
             bool wants_state=false,wants_shot=false;
@@ -1355,6 +1373,70 @@ int main(int argc, char** argv) {
             return json.str();
         };
         std::uint64_t seen_resize_events=0;
+        // Display-paced presents (#154): the last three completed frames, each
+        // with its snapshot and the image render_desktop_frame published for it.
+        struct DisplayFrame {
+            pce::FrameSnapshot snapshot;
+            pce::VideoFrame image;
+            pce::PresentationStamp stamp;
+        };
+        std::array<DisplayFrame,3> display_frames;
+        unsigned display_newest=0,display_count=0;
+        pce::VideoFrame display_between;
+        std::optional<std::uint64_t> display_shown;  // Sequence of the image on screen, unless interpolated.
+        const auto display_present=[&] {
+            // The display runs one guest frame behind: at guest time g it shows
+            // the pair (previous, current) with current the newest frame at or
+            // before g, and phase = how far g is past current, in frame lengths.
+            const auto g=host.display_guest_ticks();
+            const DisplayFrame* current=nullptr;
+            const DisplayFrame* previous=nullptr;
+            for(unsigned n=0;n<display_count;++n) {
+                const auto& entry=display_frames[(display_newest+3-n)%3];
+                if(!current && (!g || entry.snapshot.completed_ticks<=*g))current=&entry;
+            }
+            if(!current && display_count)current=&display_frames[(display_newest+3-(display_count-1))%3];
+            if(!current) {host.present_display(nullptr,nullptr,pce::DisplayPresent::repeated);return;}
+            for(unsigned n=0;n<display_count;++n) {
+                const auto& entry=display_frames[(display_newest+3-n)%3];
+                if(entry.snapshot.sequence+1==current->snapshot.sequence && entry.snapshot.epoch==current->snapshot.epoch
+                   && entry.snapshot.completed_ticks<current->snapshot.completed_ticks)previous=&entry;
+            }
+            const DisplayFrame* shown=current;
+            if(previous && g) {
+                const double phase=double(*g-current->snapshot.completed_ticks)
+                    /double(current->snapshot.completed_ticks-previous->snapshot.completed_ticks);
+                if(phase<1) {
+                    shown=previous;  // The image for display time without interpolation.
+                    if(const auto between=pce::desktop_between_renderer()) {
+                        const pce::DesktopFrameInput before(bus,previous->snapshot,*port_view,rendered_drawable,&port_settings);
+                        const pce::DesktopFrameInput after(bus,current->snapshot,*port_view,rendered_drawable,&port_settings);
+                        if(between(before,after,phase,display_between)) {
+                            auto stamp=current->stamp;
+                            stamp.width=display_between.width;stamp.height=display_between.height;
+                            host.present_display(&display_between,&stamp,pce::DisplayPresent::interpolated);
+                            display_shown.reset();
+                            return;
+                        }
+                    }
+                }
+            }
+            if(display_shown==shown->snapshot.sequence)host.present_display(nullptr,nullptr,pce::DisplayPresent::repeated);
+            else {
+                host.present_display(&shown->image,&shown->stamp,pce::DisplayPresent::latest);
+                display_shown=shown->snapshot.sequence;
+            }
+        };
+        const auto write_display_status=[&](std::ostream& json) {
+            const auto& stats=host.stats();
+            json<<"\"display\":{\"present_rate\":\""<<(host.display_paced() ? "display":"guest")<<"\",\"vsync\":"
+                <<((vsync_arg && std::string(vsync_arg)=="on") || host.display_paced() ? "true":"false")
+                <<",\"refresh_hz\":"<<host.display_refresh_hz()<<",\"guest_frames\":"<<stats.presented
+                <<",\"presents\":"<<stats.display_presents<<",\"interpolated\":"<<stats.display_interpolated
+                <<",\"latest\":"<<stats.display_latest<<",\"repeated\":"<<stats.display_repeated
+                <<",\"between_renderer\":"<<(pce::desktop_between_renderer() ? "true":"false")
+                <<",\"present_max_ns\":"<<stats.display_present_max_ns<<'}';
+        };
 #endif
         const auto publish_frame=[&](bool advanced=true) {
             // A restored machine may legitimately precede its first completed
@@ -1379,6 +1461,22 @@ int main(int argc, char** argv) {
                 .width=frame->width,.height=frame->height};
 #ifdef PCE_PORT_RENDERER
             stamp.view=port_view ? static_cast<std::uint64_t>(*port_view)+1:0;
+            if(host.display_paced() && advanced) {
+                // Keep the frame; display_present() shows it on the display schedule.
+                const auto& newest=display_frames[display_newest];
+                if(display_count && (newest.snapshot.epoch!=presentation_epoch || newest.snapshot.sequence>=bus.vdc.video.sequence()))
+                    display_count=0;  // A restore or other discontinuity: start over.
+                display_newest=(display_newest+1)%3;
+                auto& slot=display_frames[display_newest];
+                slot.snapshot.capture(bus,presentation_epoch);
+                slot.image.width=frame->width;slot.image.height=frame->height;
+                slot.image.rgb.assign(frame->rgb.begin(),frame->rgb.end());
+                slot.stamp=stamp;
+                display_count=std::min(display_count+1,3u);
+                host.guest_frame_completed();
+                last_presented=bus.vdc.video.sequence();
+                return;
+            }
 #endif
             if(advanced)host.present(*frame,stamp);
             else host.redraw(*frame,stamp);
@@ -1914,6 +2012,11 @@ int main(int argc, char** argv) {
             host.set_speed(fast_forward_held ? static_cast<unsigned>(ff_speed):1);
             if(bus.vdc.video.sequence() && bus.vdc.video.sequence()!=last_presented)publish_frame();
 #ifdef PCE_PORT_RENDERER
+            // Display-paced (#154): pump() runs about every millisecond of guest
+            // time while emulating, well inside the clock's 2 ms margin.
+            if(!paused() && host.display_present_due())display_present();
+#endif
+#ifdef PCE_PORT_RENDERER
             if(seen_resize_events!=host.stats().resize_events) {
                 seen_resize_events=host.stats().resize_events;
                 redraw_adaptive_view();
@@ -2042,7 +2145,11 @@ int main(int argc, char** argv) {
                     if(hucard_boot && hucard_profile!=pce::HuCardProfile::base) {write_cartridge_status(json);json<<',';}
                     if(bus.arcade_card) {write_arcade_status(json);json<<',';}
 #ifdef PCE_DESKTOP
-                    json<<"\"desktop\":{";write_presentation_effect_status(json);json<<"},";
+                    json<<"\"desktop\":{";write_presentation_effect_status(json);
+#ifdef PCE_PORT_RENDERER
+                    json<<',';write_display_status(json);
+#endif
+                    json<<"},";
 #endif
                     if(!cheats.empty())json<<"\"cheats\":"<<cheats.status_json()<<',';
                     if(!quick_root.empty() || screenshot_dir)json<<"\"host_actions\":"<<host_actions_json()<<',';
@@ -2246,6 +2353,10 @@ int main(int argc, char** argv) {
 #ifdef PCE_DESKTOP
                 if(bus.vdc.video.sequence() && bus.vdc.video.sequence()!=last_presented) {
                     publish_frame();
+#ifdef PCE_PORT_RENDERER
+                    if(host.display_paced())host.pace(bus.vdc.video.completed_ticks(),display_present);
+                    else
+#endif
                     host.pace(bus.vdc.video.completed_ticks());
                 }
 #endif
@@ -2473,6 +2584,9 @@ int main(int argc, char** argv) {
                   << ",\"unmapped_key_down\":" << host.stats().unmapped_key_down << ",\"last_unmapped_scancode\":" << host.stats().last_unmapped_scancode
                   << ',';
         write_presentation_effect_status(report);
+#ifdef PCE_PORT_RENDERER
+        report<<',';write_display_status(report);
+#endif
 #endif
         report << "},";
         // A cheat run is never qualification evidence; its presence says so.

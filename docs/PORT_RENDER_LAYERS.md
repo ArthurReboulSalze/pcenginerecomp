@@ -200,3 +200,55 @@ list them under `port_renderer` as `settings` (name to value) and `files`
 
 The [widescreen example](../examples/widescreen/README.md) hides its HUD with
 `--port-setting hud=0`.
+
+## Display-paced presents
+
+By default the host presents once per completed guest frame (about 59.83 Hz).
+On a 75 Hz display that repeats about 15 frames a second, so motion is uneven.
+`--present-rate display` (`presentation={"port_view": "16:9", "present_rate":
+"display"}`) presents once per display refresh with VSync, while the guest
+keeps its own clock exactly as before: guest cadence, audio and checkpoints
+are unchanged.
+
+The display runs **one guest frame behind**. At each refresh the host takes
+the guest time that refresh will be shown at, finds the newest completed frame
+at or before it (`current`) and the frame before that (`previous`), and calls
+the port's optional between-frames renderer:
+
+```cpp
+bool between(const pce::DesktopFrameInput& previous, const pce::DesktopFrameInput& current,
+             double phase, pce::VideoFrame& output);
+static pce::RegisterDesktopBetween register_between(&between);  // namespace scope, once
+```
+
+`phase` in [0,1) is how far display time has moved from `previous` towards
+`current`. Both inputs are snapshots taken as each frame completed: the guest
+RGB, the frame's latched video state, and RAM. `peek()` reads RAM from the
+snapshot (the next frame is already emulating) and ROM live. Return `false` to
+present `previous`'s image, the one render_desktop_frame made for it, which is
+what the display time shows without interpolation. A port that registers no
+renderer gets even VSync presents of those images, still one frame behind.
+
+The renderer should interpolate only what it can prove: for example the camera
+offset it already reconstructs, or sprites matched slot by slot between the
+two SATs. Pairs are offered only for consecutive frames of one presentation
+epoch, so restores, memory writes and cheats never interpolate across a jump.
+Interpolated images are host-only, like every port view.
+
+The schedule: presents are issued 2 ms before each predicted vblank and wait
+for it, which also re-learns the vblank time on every present. The host checks
+for a due present while waiting for a frame's deadline and about every
+millisecond of guest time while emulating. Display mode requires a known
+refresh rate (24 to 1000 Hz) and refuses `--unthrottled on`.
+
+TCP `status` (under `host.desktop`) and the final report carry `display`:
+`present_rate`, `vsync`, `refresh_hz`, `guest_frames`, `presents`, and
+`interpolated` / `latest` / `repeated` presents (between images, a frame's image
+shown for the first time, the same image again), plus `between_renderer` and
+`present_max_ns`. `presents / guest_frames` is presents per guest frame.
+
+Measured on Windows with a 74.97 Hz display and the
+[widescreen example](../examples/widescreen/README.md), whose renderer moves the
+player and camera between frames: 74.2 to 74.8 presents per second against
+about 60 guest frames, 296 of 298 presents interpolated with a visible window,
+and no pacing rebases.

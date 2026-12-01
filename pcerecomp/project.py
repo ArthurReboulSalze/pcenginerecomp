@@ -1397,7 +1397,7 @@ def _presentation_args(built, presentation, *, renderer=False):
     if presentation is None:
         return []
     shader_keys = SHADER_CONTROLS
-    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "port_settings", "port_files", "cheats", "quick_state_dir", "screenshot_dir", "fast_forward_speed", *shader_keys}, "presentation")
+    options = _table(presentation, set(), {"mode", "filter", "shader", "fullscreen", "scale", "input_profile", "softness", "persistence", "port_view", "port_settings", "port_files", "vsync", "present_rate", "cheats", "quick_state_dir", "screenshot_dir", "fast_forward_speed", *shader_keys}, "presentation")
     if options and built.get("desktop") is not True:
         raise ValueError("Presentation options require a desktop consumer build")
     args = []
@@ -1413,6 +1413,17 @@ def _presentation_args(built, presentation, *, renderer=False):
         args += launch_args(renderer if isinstance(renderer, dict) else {}, options.get("port_settings"), options.get("port_files"))
     elif "port_settings" in options or "port_files" in options:
         raise ValueError("port_settings and port_files require a port_view other than guest")
+    # #154: VSync for guest-rate presents; display-paced presents (one per
+    # display refresh, interpolated by the renderer when it can).
+    if "vsync" in options:
+        if type(options["vsync"]) is not bool:
+            raise ValueError("vsync requires a boolean")
+        args += ["--vsync", "on" if options["vsync"] else "off"]
+    if "present_rate" in options:
+        _choice(options["present_rate"], ("guest", "display"), "present rate")
+        if options["present_rate"] == "display" and options.get("port_view", "guest") == "guest":
+            raise ValueError("present_rate display requires a port_view other than guest")
+        args += ["--present-rate", options["present_rate"]]
     if "mode" in options:
         _choice(options["mode"], ("integer", "square", "4:3", "16:9"), "display mode")
         args += ["--display-mode", options["mode"]]

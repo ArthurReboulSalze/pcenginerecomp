@@ -4,6 +4,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -123,14 +124,56 @@ static unsigned cadence_expectations() {
     ++count;
     return count;
 }
+static std::uint64_t divider_phase_checks() {
+    // Dividers 4, 3 and 2: advancing one master tick at a time, in uneven pieces, and by one
+    // jump to the same ticks must give the same raster state, whatever the phase of the dot.
+    constexpr std::uint64_t golden=6210577868490648757ULL;
+    std::uint64_t hash=14695981039346656037ULL,count=0;
+    const auto digest=[&hash](std::uint64_t value){for(unsigned i=0;i<8;++i)hash=(hash^((value>>(8*i))&255))*1099511628211ULL;};
+    const auto state=[](const pce::Vdc& v){
+        const auto& r=v.raster;
+        return std::array<std::uint64_t,10>{r.master_ticks,r.hclock,r.line,r.dot,r.vdc_line,r.h_state,r.v_state,v.status,v.irq1,r.divider};
+    };
+    for(const unsigned control:{0u,1u,2u}) {
+        const unsigned divider=control==0 ? 4:control==1 ? 3:2;
+        std::vector<std::uint64_t> targets;
+        std::uint64_t ticks=0;
+        std::mt19937 random(control+1);
+        while(ticks<3*1365*262) {ticks+=1+random()%(targets.size()<200 ? 7:2500);targets.push_back(ticks);}
+        const auto make=[control](pce::Vdc& v){
+            v.enabled=true;v.reg[11]=31;v.reg[13]=239;v.enable_raster();v.write_vce_control(static_cast<std::uint8_t>(control));
+        };
+        pce::Vdc single;make(single);
+        require(single.raster.divider==divider,"divider selection");
+        std::vector<std::array<std::uint64_t,10>> expected;
+        std::uint64_t now=0;
+        for(const auto target:targets) {
+            while(now<target) {single.advance(1);++now;}
+            expected.push_back(state(single));
+        }
+        pce::Vdc pieces;make(pieces);
+        now=0;
+        for(unsigned i=0;i<targets.size();++i) {
+            pieces.advance(targets[i]-now);now=targets[i];
+            require(state(pieces)==expected[i],"raster state depends on how the clock was advanced");
+            pce::Vdc jump;make(jump);jump.advance(targets[i]);
+            require(state(jump)==expected[i],"raster state after one jump differs from tick by tick");
+            for(const auto value:expected[i])digest(value);
+            ++count;
+        }
+    }
+    require(hash==golden,"raster dot phase changed from the recorded run");
+    return count;
+}
 int main(int argc,char** argv) {
     try {
         if(argc==3 && std::string(argv[1])=="--clock")return clock_probe(argv[2]);
         if(argc!=1)return 2;
         const auto independent=raster_expected::run();
         const auto cadence=cadence_expectations();
+        const auto phases=divider_phase_checks();
         std::cout<<independent<<" independent raster expectations; "<<cadence
-                 <<" native/interpreter cadence and alias checks; deadlines/guards passed\n";
+                 <<" native/interpreter cadence and alias checks; "<<phases<<" dot-phase checkpoints; deadlines/guards passed\n";
         return 0;
     }catch(const std::exception& error){std::cerr<<error.what()<<'\n';return 1;}
 }

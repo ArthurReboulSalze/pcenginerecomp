@@ -251,7 +251,10 @@ at 75 Hz. When it does not, **the guest keeps its clock first** (#162). A
 present runs only if the guest, after it, would be at most 4 ms behind wall
 time (the pacer catches that up); otherwise that refresh keeps showing the
 previous image. The host learns a present's cost as a running average of
-render, upload and the present call. A refresh with nothing new (the image on
+render, upload and the present call. The first sample is capped at one
+refresh and later ones at twice the estimate, and every refresh it holds back
+shrinks the estimate by an eighth, so a one-off slow present (a renderer
+loading its assets) cannot stop presents for good (#165). A refresh with nothing new (the image on
 screen is already the right one) is not presented at all, since the display
 repeats it by itself.
 
@@ -279,8 +282,8 @@ due time). Where the time goes, as totals in nanoseconds: `frame_render_ns`
 (uploading and drawing each presented image) and `present_ns` (the present call,
 mostly the VSync wait). `lead_ns` is the schedule's current render lead,
 `cost_ns` the running cost of one present, and `deferred` counts refreshes whose
-due present was held back at least once because the guest could not afford it
-(it may still have presented later in the same refresh). `repeated` now counts
+due present was held back because the guest could not afford it and that
+refresh got no present at all. `repeated` now counts
 refreshes skipped because nothing new was ready.
 
 Measured on Windows with a 74.97 Hz display and the

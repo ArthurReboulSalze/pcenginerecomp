@@ -53,7 +53,15 @@ struct DesktopHost::Impl {
         if(!wall || guest_ticks>=*wall)return true;
         // Counted once per refresh; it may still present later in the window.
         const auto vblank=present_clock.next_vblank(now);
-        if(vblank!=deferred_vblank) {deferred_vblank=vblank;++stats.display_deferred;}
+        if(vblank!=deferred_vblank) {
+            deferred_vblank=vblank;++stats.display_deferred;
+            // #165: the estimate must recover without a present to re-measure
+            // it (a one-off 48 ms first present once froze the screen for a
+            // whole run). Each deferred refresh shrinks it by 1/8, so a
+            // present becomes affordable within a few refreshes and its real
+            // cost is measured again.
+            present_cost_ns-=present_cost_ns/8;stats.display_cost_ns=present_cost_ns;
+        }
         return false;
     }
     double refresh_hz=0;
@@ -725,8 +733,20 @@ void DesktopHost::present_display(const VideoFrame* frame,const PresentationStam
     p.stats.display_upload_ns+=before-start;p.stats.display_present_ns+=after-before;
     // Running cost of a present (1/8 weight): drawing, uploading and the call.
     const auto cost=render_ns+(after-start);
-    p.present_cost_ns=p.present_cost_ns ? p.present_cost_ns-p.present_cost_ns/8+cost/8:cost;
+    // #165: one outlier must not dominate. The first sample is capped at a
+    // refresh, and later samples at twice the current estimate, before the
+    // running average (1/8 weight) takes them in.
+    const auto refresh=p.present_clock.period_ns();
+    const auto sample=p.present_cost_ns ? std::min(cost,2*p.present_cost_ns+1000000):std::min(cost,refresh);
+    p.present_cost_ns=p.present_cost_ns ? p.present_cost_ns-p.present_cost_ns/8+sample/8:sample;
     p.stats.display_cost_ns=p.present_cost_ns;
+    // A refresh held back earlier but presented after all is not deferred.
+    // (A hold-back just before a vblank and the present just after it serve
+    // the same refresh, so either vblank matches.)
+    const auto shown=p.present_clock.next_vblank(before),period=p.present_clock.period_ns();
+    if(p.deferred_vblank && (p.deferred_vblank==shown || p.deferred_vblank+period==shown) && p.stats.display_deferred) {
+        --p.stats.display_deferred;p.deferred_vblank=0;
+    }
     p.stats.display_missed+=p.present_clock.presented(before,after);
     p.stats.display_present_max_ns=std::max(p.stats.display_present_max_ns,after-before);
     ++p.stats.display_presents;

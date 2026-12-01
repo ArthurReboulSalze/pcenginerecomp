@@ -151,7 +151,9 @@ void Vdc::advance_raster(std::uint64_t delta, const Vce* palette) {
     auto& r=raster;
     if(delta>std::numeric_limits<std::uint64_t>::max()-r.master_ticks) throw Fault("video clock overflow");
     while(delta) {
-        const unsigned to_dot=r.divider-r.hclock%r.divider;
+        // The divider is 2, 3 or 4: take the remainder without dividing by a variable.
+        const unsigned phase=r.divider==4 ? (r.hclock&3):r.divider==2 ? (r.hclock&1):(r.hclock%3);
+        const unsigned to_dot=r.divider-phase;
         const bool recorder=recorder_profile==RecorderProfile::pcehawk_2_3_1;
         const unsigned recorder_edge=recorder ? (r.hclock<237 ? 237:r.hclock<243 ? 243:1365):1365;
         const auto chunk=std::min<std::uint64_t>({delta,to_dot,1365-r.hclock,recorder_edge-r.hclock});

@@ -1,6 +1,7 @@
 #include "pce/runtime.hpp"
 #include "pce/video.hpp"
 #include <iostream>
+#include <random>
 #include <stdexcept>
 
 namespace {
@@ -251,7 +252,32 @@ void sprite_layouts() {
     for(auto component:limited.rgb) require(component==0);
 }
 }
+void background_fetch_of_random_lines() {
+    // 3,000 random VRAM images and register sets through both fetch paths, every map size, scroll
+    // and mode; the retained VRAM bus latch is read after each line. The recorded value was taken
+    // from the renderer before the background words were fetched once per tile.
+    constexpr std::uint64_t golden=15694722637505853794ULL;
+    std::uint64_t hash=14695981039346656037ULL;
+    const auto mix=[&hash](std::uint64_t value){for(unsigned i=0;i<8;++i)hash=(hash^((value>>(8*i))&255))*1099511628211ULL;};
+    for(unsigned seed=1;seed<=3000;++seed) {
+        std::mt19937 random(seed);
+        pce::Vdc vdc;vdc.enabled=true;
+        vdc.vram=std::make_unique<std::array<std::uint16_t,32768>>();
+        for(auto& word:*vdc.vram) word=static_cast<std::uint16_t>(random());
+        const unsigned sprite_y=random()&1023,scroll_x=random()&1023,scroll_y=random()&511;
+        const unsigned background_on=random()%4;
+        const auto control=static_cast<std::uint16_t>(random()|(background_on ? 128:0));
+        const auto mode=static_cast<std::uint16_t>(random()&255);
+        std::vector<std::uint16_t> line(8+random()%1017);
+        pce::render_scanline_indices(vdc,sprite_y,scroll_x,scroll_y,control,mode,line,false);
+        for(const auto index:line) mix(index);
+        pce::render_guest_scanline_indices(vdc,sprite_y,scroll_x,scroll_y,control,mode,line);
+        for(const auto index:line) mix(index);
+        mix(vdc.read_vram(0xFFFF));
+    }
+    require(hash==golden);
+}
 int main() {
-    try {ports();snapshots();background_modes();digital_monochrome();sprite_layouts();std::cout<<"video checks: "<<checks<<"\n";return 0;}
+    try {ports();snapshots();background_modes();digital_monochrome();sprite_layouts();background_fetch_of_random_lines();std::cout<<"video checks: "<<checks<<"\n";return 0;}
     catch(const std::exception& error) {std::cerr<<error.what()<<"\n";return 1;}
 }

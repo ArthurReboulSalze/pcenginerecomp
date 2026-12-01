@@ -101,7 +101,7 @@ def _runtime_receipt(value, expected_sha, output_sha):
 
 
 def export_checkpoint_bram(descriptor, build_dir, checkpoint, output, *,
-                           expected_checkpoint_sha256, reference_enabled=False):
+                           expected_checkpoint_sha256, reference_enabled=False, bram_seed=None):
     """Copy exactly 2048 diagnostic bytes without live restore or guest work.
 
     Output is a new directory under an existing ordinary parent. Its receipt is
@@ -126,6 +126,8 @@ def export_checkpoint_bram(descriptor, build_dir, checkpoint, output, *,
         checkpoint_dir=checkpoint.parent,reference_enabled=reference_enabled)
     command += ['--checkpoint-bram-export',name,'--checkpoint-bram-sha',expected_checkpoint_sha256,
                 '--checkpoint-bram-output',str(output/'bram.bin')]
+    seed_args,seed_sha=project.checkpoint_bram_seed(checked,bram_seed,store)  # The producing run's save, if any.
+    command += seed_args
     # Reservation ownership is granted only by our successful mkdir; a racing
     # caller's existing directory can never receive our failure receipt.
     report=dict(schema=1,format=FORMAT,passed=False,diagnostic_only=True,

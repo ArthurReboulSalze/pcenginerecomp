@@ -1318,20 +1318,25 @@ def _verified_package(descriptor, build_dir, *, allow_revision_override=False):
 
 
 def export_checkpoint_bram(descriptor, build_dir, checkpoint, output, *, expected_checkpoint_sha256,
-                           reference_enabled=False):
+                           reference_enabled=False, bram_seed=None):
     """Offline source-bound BRAM diagnostic; normal save/export guards remain unchanged."""
     from .checkpoint_bram import export_checkpoint_bram as export
     return export(descriptor,build_dir,checkpoint,output,
-        expected_checkpoint_sha256=expected_checkpoint_sha256,reference_enabled=reference_enabled)
+        expected_checkpoint_sha256=expected_checkpoint_sha256,reference_enabled=reference_enabled,
+        bram_seed=bram_seed)
 
 
 def inspect_checkpoint(descriptor, build_dir, checkpoint, output, *, expected_checkpoint_sha256,
-                       reference_enabled=False, title_mode='pristine', title_settings=None):
-    """Read typed state through its exact producer, without live restore or execution."""
+                       reference_enabled=False, title_mode='pristine', title_settings=None, bram_seed=None):
+    """Read typed state through its exact producer, without live restore or execution.
+
+    bram_seed: the --bram save the producing run started from, if any; its bytes
+    are part of the checkpoint identity.
+    """
     from .checkpoint_inspection import inspect_checkpoint as inspect
     return inspect(descriptor,build_dir,checkpoint,output,
         expected_checkpoint_sha256=expected_checkpoint_sha256,reference_enabled=reference_enabled,
-        title_mode=title_mode,title_settings=title_settings)
+        title_mode=title_mode,title_settings=title_settings,bram_seed=bram_seed)
 
 
 def compare_checkpoint_inspections(left, right, output, *, expected_left_receipt_sha256,
@@ -1744,6 +1749,24 @@ def bios_build_machine(config, files, hashes=None):
     view['bios'] = {'sha256': header.bios_sha256}
     hashes = {key: value for key, value in hashes.items() if key not in ('boot_state', 'card_data')}
     return view, hashes | {'bios': header.bios_sha256}
+
+
+def checkpoint_bram_seed(checked, seed, store):
+    """The --bram seed of the run that produced a checkpoint, for offline tools.
+
+    A run started from a save binds that seed's bytes into its checkpoint
+    identity, so inspecting or exporting its checkpoints needs the same seed.
+    The bytes are bound in `store`, so a change before the tool finishes is
+    refused. Returns the extra host arguments and the seed's digest.
+    """
+    if seed is None:
+        return [], None
+    if "bram" in checked["files"]:
+        raise ValueError("The descriptor already declares its BRAM seed")
+    seed = Path(seed).absolute()
+    if seed.is_symlink() or not seed.is_file() or seed.stat().st_size != 2048:
+        raise ValueError("A BRAM seed is an ordinary 2048-byte file")
+    return ["--bram", str(seed)], store.bind(seed).sha256
 
 
 def save_identity(project, contract: str) -> str:

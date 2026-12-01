@@ -165,6 +165,54 @@ class InspectionControllerTests(unittest.TestCase):
         self.assertEqual(json.loads((self.output/'receipt.json').read_bytes()), report)
         self.assertFalse(list(self.output.glob('*.pending')))
 
+    def test_a_run_started_from_a_save_is_inspected_with_that_seed(self):
+        seed = self.root/'inputs/save.bram'; seed.write_bytes(bytes(range(256))*8)  # Authored 2048 bytes.
+        report = self.inspect(bram_seed=seed)
+        self.assertTrue(report['passed'])
+        command = self.run.call_args.args[0]
+        self.assertEqual(command[command.index('--bram')+1], str(seed.absolute()))
+        self.assertEqual(report['bram_seed'], dict(path=str(seed.absolute()), sha256=sha(seed.read_bytes())))
+        self.assertIsNone(inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, self.root/'plain',
+                          expected_checkpoint_sha256=self.cp_sha)['bram_seed'])
+        short = self.root/'inputs/short.bram'; short.write_bytes(bytes(2047))
+        calls = self.run.call_count
+        for bad, output in ((short, 'short'), (self.root/'inputs/missing.bram', 'missing')):
+            with self.subTest(bad=bad.name), self.assertRaisesRegex(ValueError, '2048-byte'):
+                inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, self.root/output,
+                    expected_checkpoint_sha256=self.cp_sha, bram_seed=bad)
+        self.assertEqual(self.run.call_count, calls)  # Refused before any child process.
+        self.checked['files']['bram'] = self.root/'declared.bram'
+        with self.assertRaisesRegex(ValueError, 'already declares'):
+            inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, self.root/'declared',
+                expected_checkpoint_sha256=self.cp_sha, bram_seed=seed)
+        del self.checked['files']['bram']
+        original = self.child
+        def changes_seed(command, **kwargs):
+            seed.write_bytes(bytes(2048))  # The seed changes while the tool runs.
+            return original(command, **kwargs)
+        self.run.side_effect = changes_seed
+        with self.assertRaises(ValueError):
+            inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, self.root/'changed',
+                expected_checkpoint_sha256=self.cp_sha, bram_seed=seed)
+
+    def test_seeded_inspections_compare_by_replaying_with_the_seed(self):
+        seed = self.root/'inputs/save.bram'; seed.write_bytes(bytes(range(256))*8)
+        left, right = self.root/'seed-left', self.root/'seed-right'
+        for output in (left, right):
+            inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, output,
+                expected_checkpoint_sha256=self.cp_sha, bram_seed=seed)
+        result = self.compare(left, right)
+        self.assertTrue(result['passed'])
+        replayed = [call.args[0] for call in self.run.call_args_list[-2:]]
+        self.assertTrue(all(command[command.index('--bram')+1] == str(seed.absolute()) for command in replayed))
+        unseeded = self.root/'unseeded'
+        inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, unseeded, expected_checkpoint_sha256=self.cp_sha)
+        with self.assertRaisesRegex(ValueError, 'one exact producer'):
+            self.compare(left, unseeded, output=self.root/'mixed')
+        seed.write_bytes(bytes(2048))  # A changed seed no longer re-admits the retained receipt.
+        with self.assertRaises(ValueError):
+            self.compare(left, right, output=self.root/'changed')
+
     def test_digest_required_reference_type_and_existing_output_fail_before_child(self):
         with self.assertRaises(TypeError): inspection.inspect_checkpoint(self.descriptor, self.build, self.checkpoint, self.output)
         for value in ('', None, 'A'*64):

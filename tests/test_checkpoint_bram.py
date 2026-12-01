@@ -164,6 +164,19 @@ class CheckpointBramControllerTests(unittest.TestCase):
         self.assertEqual(child.call_count,1)
         self.assertFalse(list(self.output.glob('*.pending')))
 
+    def test_a_run_started_from_a_save_exports_with_that_seed(self):
+        seed=self.root/'inputs'/'save.bram';seed.write_bytes(bytes(range(256))*8)  # Authored 2048 bytes.
+        with patch('pcerecomp.checkpoint_bram.subprocess.run',side_effect=self.child) as child:
+            self.assertTrue(self.export(bram_seed=seed)['passed'])
+        command=child.call_args.args[0]
+        self.assertEqual(command[command.index('--bram')+1],str(seed.absolute()))
+        short=self.root/'inputs'/'short.bram';short.write_bytes(bytes(100))
+        with patch('pcerecomp.checkpoint_bram.subprocess.run',side_effect=self.child) as child,\
+             self.assertRaisesRegex(ValueError,'2048-byte'):
+            bram.export_checkpoint_bram(self.descriptor,self.root/'build',self.checkpoint,self.root/'short-out',
+                expected_checkpoint_sha256=self.cp_sha,bram_seed=short)
+        self.assertEqual(child.call_count,0)
+
     def test_expected_digest_keyword_is_mandatory_and_bad_reference_type_is_refused(self):
         with self.assertRaises(TypeError):
             bram.export_checkpoint_bram(self.descriptor,self.root/'build',self.checkpoint,self.output)

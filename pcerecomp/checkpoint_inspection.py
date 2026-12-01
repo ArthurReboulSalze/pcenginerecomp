@@ -123,7 +123,7 @@ def _failed(output, owned, report, error):
 
 
 def inspect_checkpoint(descriptor, build_dir, checkpoint, output, *, expected_checkpoint_sha256,
-                       reference_enabled=False, title_mode='pristine', title_settings=None):
+                       reference_enabled=False, title_mode='pristine', title_settings=None, bram_seed=None):
     """Admit one checkpoint in its unchanged producer and publish a typed report.
 
     This starts an offline diagnostic process, never a guest or live TCP host.
@@ -141,11 +141,16 @@ def inspect_checkpoint(descriptor, build_dir, checkpoint, output, *, expected_ch
     title_options = project._title_options(checked, title_mode, title_settings)
     _protect(output, package, build_dir, checkpoint)
     command = _command(checked, binary, checkpoint, expected_checkpoint_sha256, reference_enabled, title_options)
+    # A run started from a save binds that seed into its checkpoint identity.
+    seed_args, seed_sha = project.checkpoint_bram_seed(checked, bram_seed, store)
+    command += seed_args
+    seed_record = None if seed_sha is None else dict(path=seed_args[1], sha256=seed_sha)
     report = dict(schema=1, format=FORMAT, passed=False, diagnostic_only=True, executed=False,
         restored=False, execution_evidence=False, migration_admitted=False, game_save_validated=False,
         source=_source_record(descriptor, build_dir, package),
         checkpoint=dict(path=str(checkpoint), sha256=expected_checkpoint_sha256, bytes=source_snapshot.size_bytes),
-        reference_enabled=reference_enabled, title_options=title_options, command=command, scope=SCOPE)
+        reference_enabled=reference_enabled, title_options=title_options, command=command, scope=SCOPE,
+        bram_seed=seed_record)
     output.mkdir(); info = output.lstat(); owned = info.st_dev, info.st_ino
     try:
         store.revalidate(); _ordinary(checkpoint, MAX_CHECKPOINT); _owned_directory(output, owned)
@@ -184,7 +189,7 @@ def _retained(directory, expected_sha, store):
     value = project._table(snapshot.value, {'schema', 'format', 'passed', 'diagnostic_only', 'executed',
         'restored', 'execution_evidence', 'migration_admitted', 'game_save_validated', 'source', 'checkpoint',
         'reference_enabled', 'title_options', 'command', 'scope', 'exit_code', 'runtime',
-        'runtime_receipt_sha256', 'stderr_sha256'}, name='retained inspection receipt')
+        'runtime_receipt_sha256', 'stderr_sha256'}, {'bram_seed'}, name='retained inspection receipt')
     project._integer(value['schema'], 1, 1, 'inspection receipt schema')
     project._integer(value['exit_code'], 0, 0, 'inspection exit code')
     if value['format'] != FORMAT or value['passed'] is not True or value['diagnostic_only'] is not True:
@@ -217,6 +222,13 @@ def _retained(directory, expected_sha, store):
                                         None if title is None else title['settings'])
     if not _same(fresh_title, title): raise ValueError('Retained title recipe differs')
     command = _command(package[0], package[2], checkpoint, cp['sha256'], value['reference_enabled'], title)
+    seed = value.get('bram_seed')
+    if seed is not None:  # The save the producing run started from.
+        project._table(seed, {'path', 'sha256'}, name='retained BRAM seed')
+        if type(seed['path']) is not str or str(_path(seed['path'])) != seed['path']:
+            raise ValueError('Retained BRAM seed requires an exact absolute path')
+        store.bind(_path(seed['path']), expected_sha256=project._digest(seed['sha256'], 'retained BRAM seed'))
+        command += ['--bram', seed['path']]
     if not _same(command, value['command']): raise ValueError('Retained inspection command differs')
     for key in ('runtime_receipt_sha256', 'stderr_sha256'): project._digest(value[key], key)
     _ordinary(directory/'runtime.json', 64*1024); _ordinary(directory/'stderr.log', 1024*1024, 0)
@@ -253,6 +265,7 @@ def compare_checkpoint_inspections(left_output, right_output, output, *,
         if output in path.parents: raise ValueError('Comparison cannot contain its retained input')
     if (not _same(left['source'], right['source']) or left['reference_enabled'] != right['reference_enabled']
             or not _same(left['title_options'], right['title_options'])
+            or not _same(left.get('bram_seed'), right.get('bram_seed'))
             or left['runtime']['checkpoint_identity'] != right['runtime']['checkpoint_identity']):
         raise ValueError('Comparison requires one exact producer, capability and title recipe')
     report = dict(schema=1, format=COMPARISON_FORMAT, passed=False, diagnostic_only=True,
@@ -268,7 +281,8 @@ def compare_checkpoint_inspections(left_output, right_output, output, *,
             observed = inspect_checkpoint(item['source']['descriptor'], item['source']['build_dir'],
                 item['checkpoint']['path'], output/name, expected_checkpoint_sha256=item['checkpoint']['sha256'],
                 reference_enabled=item['reference_enabled'], title_mode='pristine' if title is None else title['mode'],
-                title_settings=None if title is None else title['settings'])
+                title_settings=None if title is None else title['settings'],
+                bram_seed=None if item.get('bram_seed') is None else item['bram_seed']['path'])
             if not _same(observed['runtime'], item['runtime']):
                 raise ValueError('Fresh typed inspection disagrees with retained '+name+' report')
             fresh.append(observed)
